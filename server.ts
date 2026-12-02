@@ -1,0 +1,1530 @@
+import 'dotenv/config';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+interface DispatchRecord {
+  id: string;
+  no: number;
+  dispatchStatus: string;
+  requestDate: string;
+  loadingDate: string;
+  loadingTime: string;
+  unloadingDate: string;
+  unloadingTime: string;
+  requester: string;
+  contact: string;
+  itemCategory: string;
+  itemName: string;
+  pltCount: number;
+  jigSpec: string;
+  jigQty: number;
+  totalWeightKg: number;
+  origin: string;
+  originAddress: string;
+  originManager: string;
+  originPhone: string;
+  waypoints: string;
+  waypointsAddress: string;
+  waypointsPhone: string;
+  waypointsManager: string;
+  destination: string;
+  destinationAddress: string;
+  destinationPhone: string;
+  destinationManager: string;
+  requestedTonnage: string;
+  requestedBodyType: string;
+  vehicleCount: number;
+  confirmedTonnage: string;
+  loadingMethod: string;
+  isUrgentException: boolean;
+  urgentApprover: string;
+  notes: string;
+}
+
+const INITIAL_DISPATCHES: DispatchRecord[] = [
+  {
+    id: 'disp-1',
+    no: 1,
+    requestDate: '2026-11-26',
+    loadingDate: '2026-11-27',
+    loadingTime: '오전 09시',
+    unloadingDate: '2026-11-27',
+    unloadingTime: '오후 02시',
+    requester: '이찬호 매니저',
+    contact: '',
+    itemCategory: '혼적',
+    itemName: 'NQ6e RECL 부품, 리벳팅 지그',
+    pltCount: 2,
+    jigSpec: '1800×1200×1500',
+    jigQty: 1,
+    totalWeightKg: 1050,
+    origin: '다올이엔지',
+    originAddress: '',
+    originManager: '',
+    originPhone: '',
+    waypoints: '탑런몰드텍, 아자텍',
+    waypointsAddress: '',
+    waypointsPhone: '',
+    waypointsManager: '',
+    destination: 'NKS',
+    destinationAddress: '',
+    destinationPhone: '',
+    destinationManager: '',
+    requestedTonnage: '5톤',
+    requestedBodyType: '윙바디',
+    vehicleCount: 1,
+    confirmedTonnage: '3.5톤 윙',
+    loadingMethod: '지게차',
+    isUrgentException: false,
+    urgentApprover: '',
+    dispatchStatus: '',
+    notes: '실적재량 검증 후 5톤→3.5톤 하향 조정',
+  },
+  {
+    id: 'disp-2',
+    no: 2,
+    requestDate: '2026-11-26',
+    loadingDate: '2026-11-28',
+    loadingTime: '오전 10시',
+    unloadingDate: '2026-11-28',
+    unloadingTime: '오후 03시',
+    requester: '김민수 책임',
+    contact: '',
+    itemCategory: '부품',
+    itemName: 'NQ6e 시트프레임 시작품',
+    pltCount: 2,
+    jigSpec: '-',
+    jigQty: 0,
+    totalWeightKg: 380,
+    origin: '다올이엔지',
+    originAddress: '',
+    originManager: '',
+    originPhone: '',
+    waypoints: '-',
+    waypointsAddress: '',
+    waypointsPhone: '',
+    waypointsManager: '',
+    destination: 'NKS',
+    destinationAddress: '',
+    destinationPhone: '',
+    destinationManager: '',
+    requestedTonnage: '1톤',
+    requestedBodyType: '카고',
+    vehicleCount: 1,
+    confirmedTonnage: '합차(NO.1)',
+    loadingMethod: '지게차',
+    isUrgentException: false,
+    urgentApprover: '',
+    dispatchStatus: '',
+    notes: '11/27 NO.1 차량과 출발·도착지 동일 → 일정 조율 합차',
+  },
+  {
+    id: 'disp-3',
+    no: 3,
+    requestDate: '2026-11-26',
+    loadingDate: '2026-11-27',
+    loadingTime: '오후 01시',
+    unloadingDate: '2026-11-27',
+    unloadingTime: '오후 04시',
+    requester: '박준영 매니저',
+    contact: '',
+    itemCategory: '부품',
+    itemName: '전동 리클라이너 샘플 박스',
+    pltCount: 2,
+    jigSpec: '-',
+    jigQty: 0,
+    totalWeightKg: 420,
+    origin: '가장공장',
+    originAddress: '',
+    originManager: '',
+    originPhone: '',
+    waypoints: '-',
+    waypointsAddress: '',
+    waypointsPhone: '',
+    waypointsManager: '',
+    destination: '탑런몰드텍',
+    destinationAddress: '',
+    destinationPhone: '',
+    destinationManager: '',
+    requestedTonnage: '2.5톤',
+    requestedBodyType: '카고',
+    vehicleCount: 1,
+    confirmedTonnage: '1톤 카고',
+    loadingMethod: '지게차',
+    isUrgentException: false,
+    urgentApprover: '',
+    dispatchStatus: '',
+    notes: '1100각 2PLT(420kg) → 1톤 적재 기준 적용',
+  },
+  {
+    id: 'disp-4',
+    no: 4,
+    requestDate: '2026-11-27',
+    loadingDate: '2026-11-30',
+    loadingTime: '오전 09시',
+    unloadingDate: '2026-11-30',
+    unloadingTime: '오후 01시',
+    requester: '최지훈 선임',
+    contact: '',
+    itemCategory: '용접지그',
+    itemName: 'FRT BACK 용접지그 메인프레임',
+    pltCount: 0,
+    jigSpec: '3200×1650×1800',
+    jigQty: 1,
+    totalWeightKg: 1950,
+    origin: '가장공장',
+    originAddress: '',
+    originManager: '',
+    originPhone: '',
+    waypoints: '-',
+    waypointsAddress: '',
+    waypointsPhone: '',
+    waypointsManager: '',
+    destination: '아자텍',
+    destinationAddress: '',
+    destinationPhone: '',
+    destinationManager: '',
+    requestedTonnage: '5톤',
+    requestedBodyType: '카고',
+    vehicleCount: 1,
+    confirmedTonnage: '3.5톤 카고',
+    loadingMethod: '크레인',
+    isUrgentException: false,
+    urgentApprover: '',
+    dispatchStatus: '',
+    notes: '단독 지그 1대(폭 1.65m, 1.95톤) → 3.5톤 적정',
+  },
+  {
+    id: 'disp-5',
+    no: 5,
+    requestDate: '2026-11-27',
+    loadingDate: '2026-11-30',
+    loadingTime: '오전 10시',
+    unloadingDate: '2026-11-30',
+    unloadingTime: '오후 02시',
+    requester: '이찬호 매니저',
+    contact: '',
+    itemCategory: '부품',
+    itemName: '스페어파츠 및 센서류 일체',
+    pltCount: 3,
+    jigSpec: '-',
+    jigQty: 0,
+    totalWeightKg: 650,
+    origin: '가장공장',
+    originAddress: '',
+    originManager: '',
+    originPhone: '',
+    waypoints: '-',
+    waypointsAddress: '',
+    waypointsPhone: '',
+    waypointsManager: '',
+    destination: '아자텍',
+    destinationAddress: '',
+    destinationPhone: '',
+    destinationManager: '',
+    requestedTonnage: '2.5톤',
+    requestedBodyType: '윙바디',
+    vehicleCount: 1,
+    confirmedTonnage: '합차(NO.4)',
+    loadingMethod: '지게차',
+    isUrgentException: false,
+    urgentApprover: '',
+    dispatchStatus: '',
+    notes: '동일 일자·동일 노선 → 5톤 윙 혼적 전환 검토',
+  },
+];
+
+const DEFAULT_CATEGORIES = ['부품', '용접지그', '혼적', '설비', '기타'];
+const DEFAULT_TONNAGES = ['1톤', '2.5톤', '3.5톤', '5톤', '5톤 축/플러스'];
+const DEFAULT_BODY_TYPES = ['카고', '윙바디'];
+const DEFAULT_NOTES_LABEL = '비고 (절감사유 / 특이사항)';
+const DEFAULT_ITEM_NAME_LABEL = '사용내역 (품명)';
+
+const DEFAULT_REQUESTERS = [
+  '이찬호 매니저',
+  '김민수 책임',
+  '박준영 매니저',
+  '최지훈 선임',
+];
+
+const DEFAULT_SITE_MANAGERS = ['김담당', '박담당', '이담당', '최담당'];
+
+const DEFAULT_LOCATIONS = [
+  '다올이엔지',
+  '가장공장',
+  '탑런몰드텍',
+  '아자텍',
+  'NKS',
+  '오산',
+  '구미',
+  '대구',
+  '부산',
+];
+
+// --- SQLite Setup ---
+const dbFilePath = process.env.SQLITE_DB_PATH
+  ? path.resolve(process.env.SQLITE_DB_PATH)
+  : path.resolve(process.cwd(), 'data', 'dispatch_ledger.db');
+
+fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
+const db = new DatabaseSync(dbFilePath);
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA busy_timeout = 5000;');
+db.exec('PRAGMA foreign_keys = ON;');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS dispatches (
+    id TEXT PRIMARY KEY,
+    no INTEGER NOT NULL,
+    dispatch_status TEXT NOT NULL DEFAULT '',
+    request_date TEXT NOT NULL,
+    loading_date TEXT NOT NULL,
+    loading_time TEXT NOT NULL DEFAULT '',
+    unloading_date TEXT NOT NULL DEFAULT '',
+    unloading_time TEXT NOT NULL DEFAULT '',
+    requester TEXT NOT NULL,
+    contact TEXT NOT NULL DEFAULT '',
+    item_category TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    plt_count INTEGER NOT NULL DEFAULT 0,
+    jig_spec TEXT NOT NULL DEFAULT '-',
+    jig_qty INTEGER NOT NULL DEFAULT 0,
+    total_weight_kg REAL NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL,
+    origin_address TEXT NOT NULL DEFAULT '',
+    origin_manager TEXT NOT NULL DEFAULT '',
+    origin_phone TEXT NOT NULL DEFAULT '',
+    waypoints TEXT NOT NULL DEFAULT '-',
+    waypoints_address TEXT NOT NULL DEFAULT '',
+    waypoints_phone TEXT NOT NULL DEFAULT '',
+    waypoints_manager TEXT NOT NULL DEFAULT '',
+    destination TEXT NOT NULL,
+    destination_address TEXT NOT NULL DEFAULT '',
+    destination_phone TEXT NOT NULL DEFAULT '',
+    destination_manager TEXT NOT NULL DEFAULT '',
+    requested_tonnage TEXT NOT NULL,
+    requested_body_type TEXT NOT NULL,
+    vehicle_count INTEGER NOT NULL DEFAULT 1,
+    confirmed_tonnage TEXT NOT NULL DEFAULT '검증대기',
+    loading_method TEXT NOT NULL,
+    is_urgent_exception INTEGER NOT NULL DEFAULT 0,
+    urgent_approver TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+`);
+
+function ensureDispatchSiteColumns(): void {
+  const cols = db.prepare('PRAGMA table_info(dispatches)').all() as Array<{ name: string }>;
+  const existing = new Set(cols.map((c) => c.name));
+  const additions: Array<[string, string]> = [
+    ['dispatch_status', "TEXT NOT NULL DEFAULT ''"],
+    ['origin_address', "TEXT NOT NULL DEFAULT ''"],
+    ['origin_manager', "TEXT NOT NULL DEFAULT ''"],
+    ['origin_phone', "TEXT NOT NULL DEFAULT ''"],
+    ['waypoints_address', "TEXT NOT NULL DEFAULT ''"],
+    ['waypoints_phone', "TEXT NOT NULL DEFAULT ''"],
+    ['waypoints_manager', "TEXT NOT NULL DEFAULT ''"],
+    ['destination_address', "TEXT NOT NULL DEFAULT ''"],
+    ['destination_phone', "TEXT NOT NULL DEFAULT ''"],
+    ['destination_manager', "TEXT NOT NULL DEFAULT ''"],
+  ];
+  for (const [col, def] of additions) {
+    if (!existing.has(col)) {
+      db.exec(`ALTER TABLE dispatches ADD COLUMN ${col} ${def};`);
+    }
+  }
+}
+
+ensureDispatchSiteColumns();
+db.prepare("UPDATE dispatches SET dispatch_status = '배차대기' WHERE dispatch_status = '배차수정'").run();
+db.prepare("UPDATE dispatches SET dispatch_status = '배차완료' WHERE dispatch_status = '배차확정'").run();
+
+// --- Monthly Numbering Helpers ---
+function getDispatchMonthKey(entry: Pick<DispatchRecord, 'loadingDate' | 'requestDate'>): string {
+  const raw = (entry.loadingDate || entry.requestDate || '').trim();
+  if (/^\d{4}-\d{2}/.test(raw)) return raw.slice(0, 7);
+  return '미지정';
+}
+
+function formatDispatchMonthLabel(entry: Pick<DispatchRecord, 'loadingDate' | 'requestDate'>): string {
+  const key = getDispatchMonthKey(entry);
+  if (key === '미지정') return '미지정';
+  return `${key.slice(2, 4)}.${key.slice(5, 7)}`;
+}
+
+function parseConsolidatedRef(
+  confirmedTonnage: string
+): { monthLabel?: string; targetNo: number } | null {
+  const match = confirmedTonnage.trim().match(/^합차\((?:(\d{2}\.\d{2}|미지정)-)?NO\.(\d+)\)$/);
+  if (!match) return null;
+  return {
+    monthLabel: match[1] || undefined,
+    targetNo: Number(match[2]),
+  };
+}
+
+function formatConsolidatedTonnage(
+  entry: Pick<DispatchRecord, 'loadingDate' | 'requestDate'>,
+  anchor: Pick<DispatchRecord, 'no' | 'loadingDate' | 'requestDate'>
+): string {
+  if (getDispatchMonthKey(entry) === getDispatchMonthKey(anchor)) {
+    return `합차(NO.${anchor.no})`;
+  }
+  return `합차(${formatDispatchMonthLabel(anchor)}-NO.${anchor.no})`;
+}
+
+function renumberDispatchesByMonth(entries: DispatchRecord[]): DispatchRecord[] {
+  const anchorIdByEntryId = new Map<string, string>();
+  for (const entry of entries) {
+    const parsed = parseConsolidatedRef(entry.confirmedTonnage);
+    if (!parsed) continue;
+    const targetMonthLabel = parsed.monthLabel || formatDispatchMonthLabel(entry);
+    const exactAnchor = entries.find(
+      (candidate) =>
+        candidate.id !== entry.id &&
+        candidate.no === parsed.targetNo &&
+        formatDispatchMonthLabel(candidate) === targetMonthLabel
+    );
+    const fallbackAnchor =
+      exactAnchor ||
+      entries.find((candidate) => candidate.id !== entry.id && candidate.no === parsed.targetNo);
+    if (fallbackAnchor) {
+      anchorIdByEntryId.set(entry.id, fallbackAnchor.id);
+    }
+  }
+
+  const grouped = new Map<string, DispatchRecord[]>();
+  for (const entry of entries) {
+    const monthKey = getDispatchMonthKey(entry);
+    const bucket = grouped.get(monthKey);
+    if (bucket) {
+      bucket.push(entry);
+    } else {
+      grouped.set(monthKey, [entry]);
+    }
+  }
+
+  const sortedMonthKeys = Array.from(grouped.keys()).sort((a, b) => {
+    if (a === '미지정') return 1;
+    if (b === '미지정') return -1;
+    return a.localeCompare(b);
+  });
+
+  const renumbered: DispatchRecord[] = [];
+  for (const monthKey of sortedMonthKeys) {
+    const bucket = grouped.get(monthKey) || [];
+    bucket.forEach((entry, idx) => {
+      renumbered.push({
+        ...entry,
+        no: idx + 1,
+      });
+    });
+  }
+
+  const byId = new Map(renumbered.map((e) => [e.id, e]));
+  return renumbered.map((entry) => {
+    const parsed = parseConsolidatedRef(entry.confirmedTonnage);
+    if (!parsed) return entry;
+    const anchorId = anchorIdByEntryId.get(entry.id);
+    const anchor = anchorId ? byId.get(anchorId) : undefined;
+    if (!anchor) {
+      return {
+        ...entry,
+        confirmedTonnage: '검증대기',
+      };
+    }
+    return {
+      ...entry,
+      confirmedTonnage: formatConsolidatedTonnage(entry, anchor),
+    };
+  });
+}
+
+// --- Dispatch DB Queries ---
+interface DispatchRow {
+  id: string;
+  no: number;
+  dispatch_status: string;
+  request_date: string;
+  loading_date: string;
+  loading_time: string;
+  unloading_date: string;
+  unloading_time: string;
+  requester: string;
+  contact: string;
+  item_category: string;
+  item_name: string;
+  plt_count: number;
+  jig_spec: string;
+  jig_qty: number;
+  total_weight_kg: number;
+  origin: string;
+  origin_address: string;
+  origin_manager: string;
+  origin_phone: string;
+  waypoints: string;
+  waypoints_address: string;
+  waypoints_phone: string;
+  waypoints_manager: string;
+  destination: string;
+  destination_address: string;
+  destination_phone: string;
+  destination_manager: string;
+  requested_tonnage: string;
+  requested_body_type: string;
+  vehicle_count: number;
+  confirmed_tonnage: string;
+  loading_method: string;
+  is_urgent_exception: number;
+  urgent_approver: string;
+  notes: string;
+}
+
+function rowToRecord(row: DispatchRow): DispatchRecord {
+  return {
+    id: row.id,
+    no: row.no,
+    dispatchStatus: row.dispatch_status,
+    requestDate: row.request_date,
+    loadingDate: row.loading_date,
+    loadingTime: row.loading_time,
+    unloadingDate: row.unloading_date,
+    unloadingTime: row.unloading_time,
+    requester: row.requester,
+    contact: row.contact,
+    itemCategory: row.item_category,
+    itemName: row.item_name,
+    pltCount: row.plt_count,
+    jigSpec: row.jig_spec,
+    jigQty: row.jig_qty,
+    totalWeightKg: row.total_weight_kg,
+    origin: row.origin,
+    originAddress: row.origin_address,
+    originManager: row.origin_manager,
+    originPhone: row.origin_phone,
+    waypoints: row.waypoints,
+    waypointsAddress: row.waypoints_address,
+    waypointsPhone: row.waypoints_phone,
+    waypointsManager: row.waypoints_manager,
+    destination: row.destination,
+    destinationAddress: row.destination_address,
+    destinationPhone: row.destination_phone,
+    destinationManager: row.destination_manager,
+    requestedTonnage: row.requested_tonnage,
+    requestedBodyType: row.requested_body_type,
+    vehicleCount: row.vehicle_count,
+    confirmedTonnage: row.confirmed_tonnage,
+    loadingMethod: row.loading_method,
+    isUrgentException: Boolean(row.is_urgent_exception),
+    urgentApprover: row.urgent_approver,
+    notes: row.notes,
+  };
+}
+
+const selectAllDispatchesStmt = db.prepare(`
+  SELECT id, no, dispatch_status, request_date, loading_date, loading_time, unloading_date, unloading_time,
+         requester, contact, item_category, item_name, plt_count, jig_spec, jig_qty,
+         total_weight_kg, origin, origin_address, origin_manager, origin_phone, waypoints, waypoints_address,
+         waypoints_phone, waypoints_manager, destination, destination_address, destination_phone,
+         destination_manager, requested_tonnage, requested_body_type, vehicle_count,
+         confirmed_tonnage, loading_method, is_urgent_exception, urgent_approver, notes
+  FROM dispatches
+  ORDER BY sort_order ASC, rowid ASC
+`);
+
+const insertDispatchStmt = db.prepare(`
+  INSERT INTO dispatches (
+    id, no, dispatch_status, request_date, loading_date, loading_time, unloading_date, unloading_time,
+    requester, contact, item_category, item_name, plt_count, jig_spec, jig_qty,
+    total_weight_kg, origin, origin_address, origin_manager, origin_phone, waypoints, waypoints_address,
+    waypoints_phone, waypoints_manager, destination, destination_address, destination_phone,
+    destination_manager, requested_tonnage, requested_body_type, vehicle_count,
+    confirmed_tonnage, loading_method, is_urgent_exception, urgent_approver, notes,
+    sort_order, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+const updateDispatchNumberingStmt = db.prepare(`
+  UPDATE dispatches SET no = ?, confirmed_tonnage = ?, sort_order = ?, updated_at = ? WHERE id = ?
+`);
+
+function getAllDispatches(): DispatchRecord[] {
+  const rows = selectAllDispatchesStmt.all() as unknown as DispatchRow[];
+  return rows.map(rowToRecord);
+}
+
+function syncRenumberedDispatchesInTx(): DispatchRecord[] {
+  const current = getAllDispatches();
+  const renumbered = renumberDispatchesByMonth(current);
+  const now = Date.now();
+  renumbered.forEach((entry, idx) => {
+    updateDispatchNumberingStmt.run(entry.no, entry.confirmedTonnage, idx, now, entry.id);
+  });
+  return renumbered;
+}
+
+function withTransaction<T>(fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const result = fn();
+    db.exec('COMMIT;');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+function seedInitialDispatchesIfNeeded(): void {
+  const seeded = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'seeded_dispatches'")
+    .get() as { value: string } | undefined;
+  if (seeded?.value === '1') return;
+
+  withTransaction(() => {
+    const again = db
+      .prepare("SELECT value FROM app_settings WHERE key = 'seeded_dispatches'")
+      .get() as { value: string } | undefined;
+    if (again?.value === '1') return;
+
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM dispatches').get() as { cnt: number };
+    const now = Date.now();
+    if (countRow.cnt === 0) {
+      const normalized = renumberDispatchesByMonth(INITIAL_DISPATCHES);
+      normalized.forEach((d, idx) => {
+        insertDispatchStmt.run(
+          d.id,
+          d.no,
+          d.dispatchStatus,
+          d.requestDate,
+          d.loadingDate,
+          d.loadingTime,
+          d.unloadingDate,
+          d.unloadingTime,
+          d.requester,
+          d.contact,
+          d.itemCategory,
+          d.itemName,
+          d.pltCount,
+          d.jigSpec,
+          d.jigQty,
+          d.totalWeightKg,
+          d.origin,
+          d.originAddress,
+          d.originManager,
+          d.originPhone,
+          d.waypoints,
+          d.waypointsAddress,
+          d.waypointsPhone,
+          d.waypointsManager,
+          d.destination,
+          d.destinationAddress,
+          d.destinationPhone,
+          d.destinationManager,
+          d.requestedTonnage,
+          d.requestedBodyType,
+          d.vehicleCount,
+          d.confirmedTonnage,
+          d.loadingMethod,
+          d.isUrgentException ? 1 : 0,
+          d.urgentApprover,
+          d.notes,
+          idx,
+          now,
+          now
+        );
+      });
+    }
+    db.prepare(
+      "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('seeded_dispatches', '1', ?)"
+    ).run(now);
+  });
+}
+
+function sanitizePresetList(raw: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(raw)) return [...fallback];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim().slice(0, 80);
+    if (!trimmed || trimmed === '__CUSTOM__' || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 200) break;
+  }
+  return cleaned;
+}
+
+interface AppPresets {
+  requesters: string[];
+  originManagers: string[];
+  waypointManagers: string[];
+  destinationManagers: string[];
+  locations: string[];
+  categories: string[];
+  tonnages: string[];
+  bodyTypes: string[];
+  notesLabel: string;
+  itemNameLabel: string;
+}
+
+function readPresetSetting(key: string, fallback: string[]): string[] {
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined;
+  if (!row?.value) return [...fallback];
+  try {
+    return sanitizePresetList(JSON.parse(row.value), fallback);
+  } catch {
+    return [...fallback];
+  }
+}
+
+function getPresets(): AppPresets {
+  const notesRow = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'notes_label'")
+    .get() as { value: string } | undefined;
+  const notesLabel =
+    notesRow?.value && notesRow.value.trim() ? notesRow.value.trim() : DEFAULT_NOTES_LABEL;
+
+  const itemNameRow = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'item_name_label'")
+    .get() as { value: string } | undefined;
+  const itemNameLabel =
+    itemNameRow?.value && itemNameRow.value.trim()
+      ? itemNameRow.value.trim()
+      : DEFAULT_ITEM_NAME_LABEL;
+
+  const requesters = readPresetSetting('requester_presets', DEFAULT_REQUESTERS);
+
+  return {
+    requesters,
+    originManagers: requesters,
+    waypointManagers: requesters,
+    destinationManagers: requesters,
+    locations: readPresetSetting('location_presets', DEFAULT_LOCATIONS),
+    categories: readPresetSetting('category_presets', DEFAULT_CATEGORIES),
+    tonnages: readPresetSetting('tonnage_presets', DEFAULT_TONNAGES),
+    bodyTypes: readPresetSetting('body_type_presets', DEFAULT_BODY_TYPES),
+    notesLabel,
+    itemNameLabel,
+  };
+}
+
+function seedPresetsIfNeeded(): void {
+  const now = Date.now();
+  const seeds: Array<[string, string]> = [
+    ['requester_presets', JSON.stringify(DEFAULT_REQUESTERS)],
+    ['origin_manager_presets', JSON.stringify(DEFAULT_REQUESTERS)],
+    ['waypoint_manager_presets', JSON.stringify(DEFAULT_REQUESTERS)],
+    ['destination_manager_presets', JSON.stringify(DEFAULT_REQUESTERS)],
+    ['location_presets', JSON.stringify(DEFAULT_LOCATIONS)],
+    ['category_presets', JSON.stringify(DEFAULT_CATEGORIES)],
+    ['tonnage_presets', JSON.stringify(DEFAULT_TONNAGES)],
+    ['body_type_presets', JSON.stringify(DEFAULT_BODY_TYPES)],
+    ['notes_label', DEFAULT_NOTES_LABEL],
+    ['item_name_label', DEFAULT_ITEM_NAME_LABEL],
+  ];
+  const stmt = db.prepare(
+    'INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)'
+  );
+  for (const [k, v] of seeds) {
+    stmt.run(k, v, now);
+  }
+}
+
+seedInitialDispatchesIfNeeded();
+seedPresetsIfNeeded();
+
+// --- Auth & Password Security Helpers ---
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const LOGIN_WINDOW_MS = 5 * 60 * 1000;
+const MAX_LOGIN_FAILURES = 10;
+const loginFailures = new Map<string, { count: number; resetAt: number }>();
+
+function getEnvAccessPassword(): string {
+  return (process.env.APP_ACCESS_PASSWORD || '').trim();
+}
+
+function getStoredPasswordHash(): string | null {
+  const row = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'access_password_hash'")
+    .get() as { value: string } | undefined;
+  return row?.value || null;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPasswordHash(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, hexHash] = parts;
+  if (!salt || !hexHash) return false;
+  const expectedBuf = Buffer.from(hexHash, 'hex');
+  const actualBuf = crypto.scryptSync(password, salt, 64);
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+function verifyAccessPassword(candidate: string): boolean {
+  const envPass = getEnvAccessPassword();
+  if (envPass) {
+    const a = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+    const b = crypto.createHash('sha256').update(envPass, 'utf8').digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+  const storedHash = getStoredPasswordHash();
+  if (!storedHash) return false;
+  return verifyPasswordHash(candidate, storedHash);
+}
+
+function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+function createSession(): string {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
+  db.prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)').run(
+    hashToken(rawToken),
+    now,
+    now + SESSION_TTL_MS
+  );
+  return rawToken;
+}
+
+function extractBearerToken(req: Request): string | null {
+  const auth = req.header('authorization') || '';
+  if (!auth.startsWith('Bearer ')) return null;
+  const token = auth.slice(7).trim();
+  return token || null;
+}
+
+function isTokenValid(token: string | null): boolean {
+  if (!token) return false;
+  const now = Date.now();
+  const row = db
+    .prepare('SELECT expires_at FROM sessions WHERE token_hash = ?')
+    .get(hashToken(token)) as { expires_at: number } | undefined;
+  if (!row) return false;
+  if (row.expires_at <= now) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+    return false;
+  }
+  return true;
+}
+
+function requireAuth(req: Request, res: Response, next: NextFunction): void {
+  const token = extractBearerToken(req);
+  if (!isTokenValid(token)) {
+    res.status(401).json({ error: '접속 인증이 필요합니다. 비밀번호를 입력해 주세요.' });
+    return;
+  }
+  next();
+}
+
+function validatePasswordFormat(password: unknown): string | null {
+  if (typeof password !== 'string') return '비밀번호 형식이 올바르지 않습니다.';
+  const trimmed = password.trim();
+  if (trimmed.length < 4 || trimmed.length > 128) {
+    return '비밀번호는 공백 제외 4자 이상 128자 이하로 입력해 주세요.';
+  }
+  return null;
+}
+
+function getClientKey(req: Request): string {
+  return req.ip || 'unknown';
+}
+
+function checkRateLimit(key: string): boolean {
+  const now = Date.now();
+  const entry = loginFailures.get(key);
+  if (!entry) return true;
+  if (entry.resetAt <= now) {
+    loginFailures.delete(key);
+    return true;
+  }
+  return entry.count < MAX_LOGIN_FAILURES;
+}
+
+function recordFailure(key: string): void {
+  const now = Date.now();
+  const entry = loginFailures.get(key);
+  if (!entry || entry.resetAt <= now) {
+    loginFailures.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearFailures(key: string): void {
+  loginFailures.delete(key);
+}
+
+// --- Input Sanitization for Dispatch Payloads ---
+function readStr(val: unknown, fallback = '', maxLen = 300): string {
+  if (typeof val !== 'string') return fallback;
+  return val.trim().slice(0, maxLen);
+}
+
+function readNum(val: unknown, fallback = 0, min = 0, max = 1_000_000): number {
+  const num = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function parseDispatchInput(body: Record<string, unknown>): {
+  ok: true;
+  data: Omit<DispatchRecord, 'id' | 'no'>;
+} | {
+  ok: false;
+  error: string;
+} {
+  const requestDate = readStr(body.requestDate, '', 20);
+  const loadingDate = readStr(body.loadingDate, '', 20);
+  const requester = readStr(body.requester, '', 80);
+  const itemName = readStr(body.itemName, '', 200);
+  const origin = readStr(body.origin, '', 120);
+  const destination = readStr(body.destination, '', 120);
+
+  if (!requestDate || !loadingDate || !requester || !itemName || !origin || !destination) {
+    return {
+      ok: false,
+      error: '요청일, 상차예정일, 요청자, 품명, 출발지, 도착지는 필수 항목입니다.',
+    };
+  }
+
+  const rawStatus = readStr(body.dispatchStatus, '', 20);
+  const allowedStatuses = new Set(['', '배차완료', '배차취소', '배차대기']);
+  const dispatchStatus = allowedStatuses.has(rawStatus) ? rawStatus : '';
+
+  return {
+    ok: true,
+    data: {
+      dispatchStatus,
+      requestDate,
+      loadingDate,
+      loadingTime: readStr(body.loadingTime, '', 40),
+      unloadingDate: readStr(body.unloadingDate, loadingDate, 20),
+      unloadingTime: readStr(body.unloadingTime, '', 40),
+      requester,
+      contact: readStr(body.contact, '', 80),
+      itemCategory: readStr(body.itemCategory, '부품', 40) || '부품',
+      itemName,
+      pltCount: Math.round(readNum(body.pltCount, 0, 0, 500)),
+      jigSpec: readStr(body.jigSpec, '-', 80) || '-',
+      jigQty: Math.round(readNum(body.jigQty, 0, 0, 100)),
+      totalWeightKg: readNum(body.totalWeightKg, 0, 0, 100_000),
+      origin,
+      originAddress: readStr(body.originAddress, '', 200),
+      originManager: readStr(body.originManager, '', 80),
+      originPhone: readStr(body.originPhone, '', 80),
+      waypoints: readStr(body.waypoints, '-', 200) || '-',
+      waypointsAddress: readStr(body.waypointsAddress, '', 400),
+      waypointsPhone: readStr(body.waypointsPhone, '', 200),
+      waypointsManager: readStr(body.waypointsManager, '', 200),
+      destination,
+      destinationAddress: readStr(body.destinationAddress, '', 200),
+      destinationPhone: readStr(body.destinationPhone, '', 80),
+      destinationManager: readStr(body.destinationManager, '', 80),
+      requestedTonnage: readStr(body.requestedTonnage, '1톤', 40) || '1톤',
+      requestedBodyType: readStr(body.requestedBodyType, '카고', 40) || '카고',
+      vehicleCount: Math.max(1, Math.round(readNum(body.vehicleCount, 1, 1, 99))),
+      confirmedTonnage: readStr(body.confirmedTonnage, '검증대기', 60) || '검증대기',
+      loadingMethod: readStr(body.loadingMethod, '지게차', 40) || '지게차',
+      isUrgentException: Boolean(body.isUrgentException),
+      urgentApprover: readStr(body.urgentApprover, '', 80),
+      notes: readStr(body.notes, '', 500),
+    },
+  };
+}
+
+// --- Express App ---
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '1mb' }));
+
+  // Auth status
+  app.get('/api/auth/status', (req: Request, res: Response) => {
+    const envManaged = Boolean(getEnvAccessPassword());
+    const initialized = envManaged || Boolean(getStoredPasswordHash());
+    const authenticated = initialized && isTokenValid(extractBearerToken(req));
+    res.json({ initialized, envManaged, authenticated });
+  });
+
+  // One-time initial password setup (only when no env password and no DB password exist)
+  app.post('/api/auth/setup', (req: Request, res: Response) => {
+    if (getEnvAccessPassword()) {
+      res.status(409).json({ error: '서버 환경변수 비밀번호가 이미 설정되어 있습니다.' });
+      return;
+    }
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const formatError = validatePasswordFormat(rawPassword);
+    if (formatError) {
+      res.status(400).json({ error: formatError });
+      return;
+    }
+
+    const passwordHash = hashPassword(rawPassword);
+    const now = Date.now();
+    const claimed = withTransaction(() => {
+      const existing = getStoredPasswordHash();
+      if (existing) return false;
+      db.prepare(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES ('access_password_hash', ?, ?)"
+      ).run(passwordHash, now);
+      return true;
+    });
+
+    if (!claimed) {
+      res.status(409).json({ error: '이미 접속 비밀번호가 설정되어 있습니다. 비밀번호를 입력해 접속하세요.' });
+      return;
+    }
+
+    const token = createSession();
+    res.status(201).json({ token, envManaged: false });
+  });
+
+  // Login with password
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const clientKey = getClientKey(req);
+    if (!checkRateLimit(clientKey)) {
+      res.status(429).json({ error: '비밀번호 입력 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
+      return;
+    }
+
+    const envManaged = Boolean(getEnvAccessPassword());
+    const initialized = envManaged || Boolean(getStoredPasswordHash());
+    if (!initialized) {
+      res.status(400).json({ error: '초기 접속 비밀번호를 먼저 설정해 주세요.' });
+      return;
+    }
+
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (!password || !verifyAccessPassword(password)) {
+      recordFailure(clientKey);
+      res.status(401).json({ error: '비밀번호가 일치하지 않습니다.' });
+      return;
+    }
+
+    clearFailures(clientKey);
+    const token = createSession();
+    res.json({ token, envManaged });
+  });
+
+  // Change user access password (requires valid current session)
+  app.put('/api/auth/password', requireAuth, (req: Request, res: Response) => {
+    if (getEnvAccessPassword()) {
+      res.status(400).json({
+        error: '현재 서버 환경변수(APP_ACCESS_PASSWORD)로 비밀번호가 고정되어 있어 앱에서 변경할 수 없습니다.',
+      });
+      return;
+    }
+
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword.trim() : '';
+    const newPassword =
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+
+    if (!currentPassword || !verifyAccessPassword(currentPassword)) {
+      res.status(401).json({ error: '현재 비밀번호가 일치하지 않습니다.' });
+      return;
+    }
+
+    const formatError = validatePasswordFormat(newPassword);
+    if (formatError) {
+      res.status(400).json({ error: formatError });
+      return;
+    }
+
+    const nextHash = hashPassword(newPassword);
+    const now = Date.now();
+    const currentToken = extractBearerToken(req);
+
+    withTransaction(() => {
+      db.prepare(
+        "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('access_password_hash', ?, ?)"
+      ).run(nextHash, now);
+      if (currentToken) {
+        db.prepare('DELETE FROM sessions WHERE token_hash != ?').run(hashToken(currentToken));
+      } else {
+        db.prepare('DELETE FROM sessions').run();
+      }
+    });
+
+    res.json({ ok: true });
+  });
+
+  // Logout / lock session
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+    }
+    res.json({ ok: true });
+  });
+
+  // --- Protected Dispatch Ledger Endpoints ---
+  app.get('/api/dispatches', requireAuth, (_req: Request, res: Response) => {
+    res.json({ entries: getAllDispatches() });
+  });
+
+  app.post('/api/dispatches', requireAuth, (req: Request, res: Response) => {
+    const parsed = parseDispatchInput((req.body || {}) as Record<string, unknown>);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    const id = `disp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const d = parsed.data;
+    const now = Date.now();
+
+    const entries = withTransaction(() => {
+      const maxOrderRow = db
+        .prepare('SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM dispatches')
+        .get() as { max_order: number };
+      const nextSort = maxOrderRow.max_order + 1;
+
+      insertDispatchStmt.run(
+        id,
+        nextSort + 1,
+        d.dispatchStatus,
+        d.requestDate,
+        d.loadingDate,
+        d.loadingTime,
+        d.unloadingDate,
+        d.unloadingTime,
+        d.requester,
+        d.contact,
+        d.itemCategory,
+        d.itemName,
+        d.pltCount,
+        d.jigSpec,
+        d.jigQty,
+        d.totalWeightKg,
+        d.origin,
+        d.originAddress,
+        d.originManager,
+        d.originPhone,
+        d.waypoints,
+        d.waypointsAddress,
+        d.waypointsPhone,
+        d.waypointsManager,
+        d.destination,
+        d.destinationAddress,
+        d.destinationPhone,
+        d.destinationManager,
+        d.requestedTonnage,
+        d.requestedBodyType,
+        d.vehicleCount,
+        d.confirmedTonnage,
+        d.loadingMethod,
+        d.isUrgentException ? 1 : 0,
+        d.urgentApprover,
+        d.notes,
+        nextSort,
+        now,
+        now
+      );
+      return syncRenumberedDispatchesInTx();
+    });
+
+    res.status(201).json({ entries, createdId: id });
+  });
+
+  app.put('/api/dispatches/:id', requireAuth, (req: Request, res: Response) => {
+    const id = readStr(req.params.id, '', 100);
+    const parsed = parseDispatchInput((req.body || {}) as Record<string, unknown>);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    const d = parsed.data;
+    const now = Date.now();
+
+    const entries = withTransaction(() => {
+      const existing = db.prepare('SELECT id FROM dispatches WHERE id = ?').get(id) as
+        | { id: string }
+        | undefined;
+      if (!existing) return null;
+
+      db.prepare(`
+        UPDATE dispatches SET
+          dispatch_status = ?, request_date = ?, loading_date = ?, loading_time = ?, unloading_date = ?,
+          unloading_time = ?, requester = ?, contact = ?, item_category = ?, item_name = ?,
+          plt_count = ?, jig_spec = ?, jig_qty = ?, total_weight_kg = ?, origin = ?,
+          origin_address = ?, origin_manager = ?, origin_phone = ?, waypoints = ?, waypoints_address = ?,
+          waypoints_phone = ?, waypoints_manager = ?, destination = ?, destination_address = ?,
+          destination_phone = ?, destination_manager = ?, requested_tonnage = ?, requested_body_type = ?,
+          vehicle_count = ?, confirmed_tonnage = ?, loading_method = ?,
+          is_urgent_exception = ?, urgent_approver = ?, notes = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        d.dispatchStatus,
+        d.requestDate,
+        d.loadingDate,
+        d.loadingTime,
+        d.unloadingDate,
+        d.unloadingTime,
+        d.requester,
+        d.contact,
+        d.itemCategory,
+        d.itemName,
+        d.pltCount,
+        d.jigSpec,
+        d.jigQty,
+        d.totalWeightKg,
+        d.origin,
+        d.originAddress,
+        d.originManager,
+        d.originPhone,
+        d.waypoints,
+        d.waypointsAddress,
+        d.waypointsPhone,
+        d.waypointsManager,
+        d.destination,
+        d.destinationAddress,
+        d.destinationPhone,
+        d.destinationManager,
+        d.requestedTonnage,
+        d.requestedBodyType,
+        d.vehicleCount,
+        d.confirmedTonnage,
+        d.loadingMethod,
+        d.isUrgentException ? 1 : 0,
+        d.urgentApprover,
+        d.notes,
+        now,
+        id
+      );
+      return syncRenumberedDispatchesInTx();
+    });
+
+    if (!entries) {
+      res.status(404).json({ error: '수정할 배차 내역을 찾을 수 없습니다.' });
+      return;
+    }
+
+    res.json({ entries });
+  });
+
+  app.patch('/api/dispatches/:id/confirmed', requireAuth, (req: Request, res: Response) => {
+    const id = readStr(req.params.id, '', 100);
+    const confirmed = readStr(req.body?.confirmedTonnage, '', 60);
+    const noteAppend = readStr(req.body?.noteAppend, '', 300);
+
+    if (!confirmed) {
+      res.status(400).json({ error: '확정톤수 값이 필요합니다.' });
+      return;
+    }
+
+    const now = Date.now();
+    const entries = withTransaction(() => {
+      const existing = db.prepare('SELECT notes FROM dispatches WHERE id = ?').get(id) as
+        | { notes: string }
+        | undefined;
+      if (!existing) return null;
+
+      const nextNotes = noteAppend
+        ? existing.notes
+          ? `${existing.notes} / ${noteAppend}`
+          : noteAppend
+        : existing.notes;
+
+      db.prepare('UPDATE dispatches SET confirmed_tonnage = ?, notes = ?, updated_at = ? WHERE id = ?').run(
+        confirmed,
+        nextNotes,
+        now,
+        id
+      );
+      return getAllDispatches();
+    });
+
+    if (!entries) {
+      res.status(404).json({ error: '배차 내역을 찾을 수 없습니다.' });
+      return;
+    }
+
+    res.json({ entries });
+  });
+
+  app.patch('/api/dispatches/:id/status', requireAuth, (req: Request, res: Response) => {
+    const id = readStr(req.params.id, '', 100);
+    const rawStatus = typeof req.body?.dispatchStatus === 'string' ? req.body.dispatchStatus.trim() : '';
+    const allowedStatuses = new Set(['', '배차완료', '배차취소', '배차대기']);
+    if (!allowedStatuses.has(rawStatus)) {
+      res.status(400).json({ error: '유효하지 않은 배차상태입니다.' });
+      return;
+    }
+
+    const now = Date.now();
+    const entries = withTransaction(() => {
+      const info = db
+        .prepare('UPDATE dispatches SET dispatch_status = ?, updated_at = ? WHERE id = ?')
+        .run(rawStatus, now, id);
+      if (info.changes === 0) return null;
+      return getAllDispatches();
+    });
+
+    if (!entries) {
+      res.status(404).json({ error: '배차 내역을 찾을 수 없습니다.' });
+      return;
+    }
+
+    res.json({ entries });
+  });
+
+  app.post('/api/dispatches/:id/consolidate', requireAuth, (req: Request, res: Response) => {
+    const id = readStr(req.params.id, '', 100);
+    const anchorId = readStr(req.body?.anchorId, '', 100);
+    const combinedNote = readStr(req.body?.combinedNote, '', 500);
+
+    if (!anchorId || anchorId === id) {
+      res.status(400).json({ error: '합차 기준 차량 정보가 올바르지 않습니다.' });
+      return;
+    }
+
+    const now = Date.now();
+    const entries = withTransaction(() => {
+      const all = getAllDispatches();
+      const target = all.find((e) => e.id === id);
+      const anchor = all.find((e) => e.id === anchorId);
+      if (!target || !anchor) return null;
+
+      const label = formatConsolidatedTonnage(target, anchor);
+      db.prepare('UPDATE dispatches SET confirmed_tonnage = ?, notes = ?, updated_at = ? WHERE id = ?').run(
+        label,
+        combinedNote || target.notes,
+        now,
+        id
+      );
+      return getAllDispatches();
+    });
+
+    if (!entries) {
+      res.status(404).json({ error: '합차 대상 배차 내역을 찾을 수 없습니다.' });
+      return;
+    }
+
+    res.json({ entries });
+  });
+
+  app.delete('/api/dispatches/:id', requireAuth, (req: Request, res: Response) => {
+    const id = readStr(req.params.id, '', 100);
+    const result = withTransaction(() => {
+      const info = db.prepare('DELETE FROM dispatches WHERE id = ?').run(id);
+      if (info.changes === 0) return null;
+      return syncRenumberedDispatchesInTx();
+    });
+
+    if (!result) {
+      res.status(404).json({ error: '삭제할 배차 내역을 찾을 수 없습니다.' });
+      return;
+    }
+
+    res.json({ entries: result });
+  });
+
+  app.post('/api/dispatches/reset', requireAuth, (_req: Request, res: Response) => {
+    const now = Date.now();
+    const entries = withTransaction(() => {
+      db.prepare('DELETE FROM dispatches').run();
+      const normalized = renumberDispatchesByMonth(INITIAL_DISPATCHES);
+      normalized.forEach((d, idx) => {
+        insertDispatchStmt.run(
+          d.id,
+          d.no,
+          d.dispatchStatus,
+          d.requestDate,
+          d.loadingDate,
+          d.loadingTime,
+          d.unloadingDate,
+          d.unloadingTime,
+          d.requester,
+          d.contact,
+          d.itemCategory,
+          d.itemName,
+          d.pltCount,
+          d.jigSpec,
+          d.jigQty,
+          d.totalWeightKg,
+          d.origin,
+          d.originAddress,
+          d.originManager,
+          d.originPhone,
+          d.waypoints,
+          d.waypointsAddress,
+          d.waypointsPhone,
+          d.waypointsManager,
+          d.destination,
+          d.destinationAddress,
+          d.destinationPhone,
+          d.destinationManager,
+          d.requestedTonnage,
+          d.requestedBodyType,
+          d.vehicleCount,
+          d.confirmedTonnage,
+          d.loadingMethod,
+          d.isUrgentException ? 1 : 0,
+          d.urgentApprover,
+          d.notes,
+          idx,
+          now,
+          now
+        );
+      });
+      return getAllDispatches();
+    });
+
+    res.json({ entries });
+  });
+
+  // --- Protected Presets (Requesters, Locations, Categories, Tonnages, BodyTypes, NotesLabel) ---
+  app.get('/api/presets', requireAuth, (_req: Request, res: Response) => {
+    res.json(getPresets());
+  });
+
+  app.put('/api/presets', requireAuth, (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const hasReq = Array.isArray(body.requesters);
+    const hasOrigMgr = Array.isArray(body.originManagers);
+    const hasWpMgr = Array.isArray(body.waypointManagers);
+    const hasDestMgr = Array.isArray(body.destinationManagers);
+    const hasLoc = Array.isArray(body.locations);
+    const hasCat = Array.isArray(body.categories);
+    const hasTon = Array.isArray(body.tonnages);
+    const hasBody = Array.isArray(body.bodyTypes);
+    const hasNotesLabel = typeof body.notesLabel === 'string';
+    const hasItemNameLabel = typeof body.itemNameLabel === 'string';
+
+    if (
+      !hasReq &&
+      !hasOrigMgr &&
+      !hasWpMgr &&
+      !hasDestMgr &&
+      !hasLoc &&
+      !hasCat &&
+      !hasTon &&
+      !hasBody &&
+      !hasNotesLabel &&
+      !hasItemNameLabel
+    ) {
+      res.status(400).json({ error: '저장할 설정 데이터가 필요합니다.' });
+      return;
+    }
+
+    const now = Date.now();
+    const updated = withTransaction(() => {
+      const current = getPresets();
+      const sharedPeopleInput = hasReq
+        ? body.requesters
+        : hasOrigMgr
+          ? body.originManagers
+          : hasWpMgr
+            ? body.waypointManagers
+            : hasDestMgr
+              ? body.destinationManagers
+              : undefined;
+      const hasSharedPeople = sharedPeopleInput !== undefined;
+      const nextSharedPeople = hasSharedPeople
+        ? sanitizePresetList(sharedPeopleInput, current.requesters)
+        : current.requesters;
+
+      const next: AppPresets = {
+        requesters: nextSharedPeople,
+        originManagers: nextSharedPeople,
+        waypointManagers: nextSharedPeople,
+        destinationManagers: nextSharedPeople,
+        locations: hasLoc ? sanitizePresetList(body.locations, current.locations) : current.locations,
+        categories: hasCat ? sanitizePresetList(body.categories, current.categories) : current.categories,
+        tonnages: hasTon ? sanitizePresetList(body.tonnages, current.tonnages) : current.tonnages,
+        bodyTypes: hasBody ? sanitizePresetList(body.bodyTypes, current.bodyTypes) : current.bodyTypes,
+        notesLabel: hasNotesLabel
+          ? readStr(body.notesLabel, DEFAULT_NOTES_LABEL, 80) || DEFAULT_NOTES_LABEL
+          : current.notesLabel,
+        itemNameLabel: hasItemNameLabel
+          ? readStr(body.itemNameLabel, DEFAULT_ITEM_NAME_LABEL, 80) || DEFAULT_ITEM_NAME_LABEL
+          : current.itemNameLabel,
+      };
+
+      const upsert = db.prepare(
+        'INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)'
+      );
+      if (hasSharedPeople) {
+        const serializedPeople = JSON.stringify(nextSharedPeople);
+        upsert.run('requester_presets', serializedPeople, now);
+        upsert.run('origin_manager_presets', serializedPeople, now);
+        upsert.run('waypoint_manager_presets', serializedPeople, now);
+        upsert.run('destination_manager_presets', serializedPeople, now);
+      }
+      if (hasLoc) upsert.run('location_presets', JSON.stringify(next.locations), now);
+      if (hasCat) upsert.run('category_presets', JSON.stringify(next.categories), now);
+      if (hasTon) upsert.run('tonnage_presets', JSON.stringify(next.tonnages), now);
+      if (hasBody) upsert.run('body_type_presets', JSON.stringify(next.bodyTypes), now);
+      if (hasNotesLabel) upsert.run('notes_label', next.notesLabel, now);
+      if (hasItemNameLabel) upsert.run('item_name_label', next.itemNameLabel, now);
+
+      return next;
+    });
+
+    res.json(updated);
+  });
+
+  // Unknown /api routes return JSON 404
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: '요청한 API 경로를 찾을 수 없습니다.' });
+  });
+
+  // Frontend middleware / static serving
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

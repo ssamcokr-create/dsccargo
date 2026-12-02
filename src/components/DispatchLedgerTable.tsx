@@ -10,7 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { TONNAGE_ORDER } from '../data/standards';
-import { DispatchEntry, OverlapAnalysis } from '../types/dispatch';
+import { DispatchEntry, DispatchStatus, OverlapAnalysis } from '../types/dispatch';
 import {
   calculateRecommendedTonnage,
   doesConsolidatedMatchAnchor,
@@ -24,21 +24,51 @@ import {
 interface DispatchLedgerTableProps {
   entries: DispatchEntry[];
   overlapMap: Record<string, OverlapAnalysis>;
+  notesLabel?: string;
+  itemNameLabel?: string;
+  categoryOptions?: string[];
   onEdit: (entry: DispatchEntry) => void;
   onDelete: (id: string) => void;
   onUpdateConfirmedTonnage: (id: string, confirmed: string, noteAppend?: string) => void;
+  onUpdateDispatchStatus: (id: string, status: DispatchStatus) => void;
   onConsolidate: (id: string, anchorEntry: DispatchEntry, combinedNote: string) => void;
   onOpenKakaoCopy: (entry: DispatchEntry) => void;
 }
 
 type FilterMode = 'all' | 'action_needed' | 'consolidated' | 'normal';
 
+const DISPATCH_STATUS_BUTTONS: Array<{
+  value: Exclude<DispatchStatus, ''>;
+  activeClass: string;
+  idleClass: string;
+}> = [
+  {
+    value: '배차완료',
+    activeClass: 'bg-emerald-600 text-white border-emerald-600 font-semibold',
+    idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700 hover:bg-emerald-50',
+  },
+  {
+    value: '배차취소',
+    activeClass: 'bg-red-600 text-white border-red-600 font-semibold',
+    idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-red-300 hover:text-red-700 hover:bg-red-50',
+  },
+  {
+    value: '배차대기',
+    activeClass: 'bg-amber-500 text-white border-amber-500 font-semibold',
+    idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-amber-300 hover:text-amber-700 hover:bg-amber-50',
+  },
+];
+
 export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
   entries,
   overlapMap,
+  notesLabel = '비고(절감사유/특이사항)',
+  itemNameLabel = '사용내역(품명)',
+  categoryOptions = ['부품', '용접지그', '혼적', '설비', '기타'],
   onEdit,
   onDelete,
   onUpdateConfirmedTonnage,
+  onUpdateDispatchStatus,
   onConsolidate,
   onOpenKakaoCopy,
 }) => {
@@ -95,11 +125,22 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
       if (!q) return true;
       const haystack = [
         entry.requester,
+        entry.contact || '',
         entry.itemName,
         entry.origin,
+        entry.originAddress || '',
+        entry.originManager || '',
+        entry.originPhone || '',
         entry.waypoints,
+        entry.waypointsAddress || '',
+        entry.waypointsPhone || '',
+        entry.waypointsManager || '',
         entry.destination,
+        entry.destinationAddress || '',
+        entry.destinationPhone || '',
+        entry.destinationManager || '',
         entry.notes,
+        entry.dispatchStatus || '',
         entry.loadingDate,
         entry.confirmedTonnage,
       ]
@@ -168,11 +209,11 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
               className="h-9 sm:h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
             >
               <option value="전체">품목구분: 전체</option>
-              <option value="부품">부품</option>
-              <option value="용접지그">용접지그</option>
-              <option value="혼적">혼적</option>
-              <option value="설비">설비</option>
-              <option value="기타">기타</option>
+              {categoryOptions.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -294,10 +335,37 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
 
                 {/* Card Body */}
                 <div className="p-3.5 space-y-3 text-xs">
+                  {/* Mobile Dispatch Status Toggle */}
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {DISPATCH_STATUS_BUTTONS.map((btn) => {
+                      const active = (entry.dispatchStatus || '') === btn.value;
+                      return (
+                        <button
+                          key={btn.value}
+                          type="button"
+                          onClick={() =>
+                            onUpdateDispatchStatus(entry.id, active ? '' : btn.value)
+                          }
+                          className={`px-2 py-1 text-[11px] rounded border transition-colors ${
+                            active ? btn.activeClass : btn.idleClass
+                          }`}
+                        >
+                          {btn.value}
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   {/* Requester & Item */}
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                      <span className="font-medium text-slate-800">{entry.requester}</span>
+                      <span className="font-medium text-slate-800">
+                        {entry.requester}
+                        {entry.contact ? ` (${entry.contact})` : ''}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span>{entry.itemCategory}</span>
                       <span aria-hidden="true">·</span>
@@ -309,42 +377,75 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                   </div>
 
                   {/* Route Line */}
-                  <div className="bg-slate-50 border border-slate-200/80 rounded px-3 py-2 flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="font-semibold text-slate-900">{entry.origin}</span>
-                    <span className="text-slate-400">→</span>
-                    {entry.waypoints && entry.waypoints !== '-' && (
-                      <>
-                        <span className="text-slate-600">(경유: {entry.waypoints})</span>
-                        <span className="text-slate-400">→</span>
-                      </>
+                  <div className="bg-slate-50 border border-slate-200/80 rounded px-3 py-2 space-y-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-slate-900">{entry.origin}</span>
+                      <span className="text-slate-400">→</span>
+                      {entry.waypoints && entry.waypoints !== '-' && (
+                        <>
+                          <span className="text-slate-600">(경유: {entry.waypoints})</span>
+                          <span className="text-slate-400">→</span>
+                        </>
+                      )}
+                      <span className="font-semibold text-slate-900">{entry.destination}</span>
+                    </div>
+                    {(entry.originAddress ||
+                      entry.originManager ||
+                      entry.originPhone ||
+                      entry.waypointsAddress ||
+                      entry.waypointsPhone ||
+                      entry.waypointsManager ||
+                      entry.destinationAddress ||
+                      entry.destinationPhone ||
+                      entry.destinationManager) && (
+                      <div className="text-[11px] text-slate-500 space-y-0.5 pt-1 border-t border-slate-200/70">
+                        {(entry.originAddress || entry.originManager || entry.originPhone) && (
+                          <div>
+                            출발: {[entry.originManager, entry.originAddress, entry.originPhone].filter(Boolean).join(' / ')}
+                          </div>
+                        )}
+                        {(entry.waypointsAddress || entry.waypointsPhone || entry.waypointsManager) && (
+                          <div>
+                            경유:{' '}
+                            {[
+                              entry.waypointsManager
+                                ?.split(' | ')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                                .join(', '),
+                              entry.waypointsAddress
+                                ?.split(' | ')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                                .join(', '),
+                              entry.waypointsPhone
+                                ?.split(' | ')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                                .join(', '),
+                            ]
+                              .filter(Boolean)
+                              .join(' / ')}
+                          </div>
+                        )}
+                        {(entry.destinationAddress || entry.destinationPhone || entry.destinationManager) && (
+                          <div>
+                            도착:{' '}
+                            {[
+                              entry.destinationManager,
+                              entry.destinationAddress,
+                              entry.destinationPhone,
+                            ]
+                              .filter(Boolean)
+                              .join(' / ')}
+                          </div>
+                        )}
+                      </div>
                     )}
-                    <span className="font-semibold text-slate-900">{entry.destination}</span>
-                  </div>
-
-                  {/* Load Specs Grid */}
-                  <div className="grid grid-cols-3 gap-2 py-2 border-y border-slate-100 tabular-nums">
-                    <div>
-                      <div className="text-[11px] text-slate-500">PLT (1100각)</div>
-                      <div className="font-mono-tabular font-semibold text-slate-900 mt-0.5">
-                        {entry.pltCount} 매
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500">지그 규격 (mm)</div>
-                      <div className="font-mono-tabular font-medium text-slate-800 mt-0.5 truncate">
-                        {entry.jigSpec}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-[11px] text-slate-500">총중량</div>
-                      <div className="font-mono-tabular font-semibold text-slate-900 mt-0.5">
-                        {entry.totalWeightKg.toLocaleString()} kg
-                      </div>
-                    </div>
                   </div>
 
                   {/* Tonnage Comparison Grid */}
-                  <div className="grid grid-cols-3 gap-2 items-center">
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 items-center">
                     <div>
                       <div className="text-[11px] text-slate-500">요청톤수 · 대수</div>
                       <div
@@ -460,6 +561,9 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                   NO
                 </th>
                 <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
+                  배차상태
+                </th>
+                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
                   요청일
                 </th>
                 <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
@@ -472,16 +576,7 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                   품목구분
                 </th>
                 <th className="py-2.5 px-3 font-semibold whitespace-nowrap border-r border-blue-800/60 min-w-[180px]">
-                  사용내역(품명)
-                </th>
-                <th className="py-2.5 px-2.5 font-semibold text-right whitespace-nowrap border-r border-blue-800/60">
-                  PLT수량<span className="block text-[10px] font-normal text-blue-200">(1100각)</span>
-                </th>
-                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
-                  설비·지그규격<span className="block text-[10px] font-normal text-blue-200">(장×폭×고 mm)</span>
-                </th>
-                <th className="py-2.5 px-2.5 font-semibold text-right whitespace-nowrap border-r border-blue-800/60">
-                  총중량<span className="block text-[10px] font-normal text-blue-200">(kg)</span>
+                  {itemNameLabel}
                 </th>
                 <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap border-r border-blue-800/60">
                   출발지
@@ -508,7 +603,7 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                   중복/합차체크<span className="block text-[10px] font-normal text-blue-200">(±1일 자동감지)</span>
                 </th>
                 <th className="py-2.5 px-3 font-semibold whitespace-nowrap border-r border-blue-800/60 min-w-[230px]">
-                  비고(절감사유/특이사항)
+                  {notesLabel}
                 </th>
                 <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap">
                   관리
@@ -518,7 +613,7 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
             <tbody className="divide-y divide-slate-200">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={19} className="py-12 text-center text-slate-500">
+                  <td colSpan={17} className="py-12 text-center text-slate-500">
                     조건에 해당하는 배차 내역이 없습니다. 검색어나 필터를 초기화해 보세요.
                   </td>
                 </tr>
@@ -561,6 +656,30 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                         </span>
                         <span className="font-semibold text-slate-700">{entry.no}</span>
                       </td>
+                      <td
+                        className="py-2 px-2 text-center whitespace-nowrap border-r border-slate-100"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center gap-1">
+                          {DISPATCH_STATUS_BUTTONS.map((btn) => {
+                            const active = (entry.dispatchStatus || '') === btn.value;
+                            return (
+                              <button
+                                key={btn.value}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateDispatchStatus(entry.id, active ? '' : btn.value)
+                                }
+                                className={`px-1.5 py-1 text-[11px] rounded border transition-colors whitespace-nowrap ${
+                                  active ? btn.activeClass : btn.idleClass
+                                }`}
+                              >
+                                {btn.value}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </td>
                       <td className="py-2.5 px-2.5 text-center font-mono-tabular text-slate-600 whitespace-nowrap border-r border-slate-100">
                         {entry.requestDate}
                       </td>
@@ -568,7 +687,12 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                         {entry.loadingDate}
                       </td>
                       <td className="py-2.5 px-2.5 text-slate-800 whitespace-nowrap border-r border-slate-100">
-                        {entry.requester}
+                        <div>{entry.requester}</div>
+                        {entry.contact && (
+                          <div className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 leading-tight">
+                            {entry.contact}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-2.5 text-center text-slate-700 whitespace-nowrap border-r border-slate-100">
                         {entry.itemCategory}
@@ -576,23 +700,53 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                       <td className="py-2.5 px-3 text-slate-900 font-medium border-r border-slate-100">
                         {entry.itemName}
                       </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono-tabular font-medium text-slate-900 border-r border-slate-100">
-                        {entry.pltCount}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-center font-mono-tabular text-slate-700 whitespace-nowrap border-r border-slate-100">
-                        {entry.jigSpec}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono-tabular text-slate-900 border-r border-slate-100">
-                        {entry.totalWeightKg.toLocaleString()}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-slate-800 whitespace-nowrap border-r border-slate-100">
-                        {entry.origin}
+                      <td className="py-2.5 px-2.5 text-slate-800 border-r border-slate-100">
+                        <div className="whitespace-nowrap">{entry.origin}</div>
+                        {(entry.originAddress || entry.originManager || entry.originPhone) && (
+                          <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+                            {[entry.originManager, entry.originAddress, entry.originPhone].filter(Boolean).join(' / ')}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-2.5 text-slate-600 border-r border-slate-100">
-                        {entry.waypoints}
+                        <div>{entry.waypoints}</div>
+                        {(entry.waypointsAddress || entry.waypointsPhone || entry.waypointsManager) && (
+                          <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+                            {[
+                              entry.waypointsManager
+                                ?.split(' | ')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                                .join(', '),
+                              entry.waypointsAddress
+                                ?.split(' | ')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                                .join(', '),
+                              entry.waypointsPhone
+                                ?.split(' | ')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                                .join(', '),
+                            ]
+                              .filter(Boolean)
+                              .join(' / ')}
+                          </div>
+                        )}
                       </td>
-                      <td className="py-2.5 px-2.5 text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
-                        {entry.destination}
+                      <td className="py-2.5 px-2.5 text-slate-800 font-medium border-r border-slate-100">
+                        <div className="whitespace-nowrap">{entry.destination}</div>
+                        {(entry.destinationAddress || entry.destinationPhone || entry.destinationManager) && (
+                          <div className="text-[11px] font-normal text-slate-500 mt-0.5 leading-tight">
+                            {[
+                              entry.destinationManager,
+                              entry.destinationAddress,
+                              entry.destinationPhone,
+                            ]
+                              .filter(Boolean)
+                              .join(' / ')}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-2.5 text-center whitespace-nowrap border-r border-slate-100">
                         <span

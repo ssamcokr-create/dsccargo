@@ -3,25 +3,32 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Plus, RotateCcw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Download, KeyRound, Lock, Plus, RotateCcw } from 'lucide-react';
+import { AccessGate } from './components/AccessGate';
 import { DispatchLedgerTable } from './components/DispatchLedgerTable';
-import { DispatchRequestModal } from './components/DispatchRequestModal';
+import { DispatchRequestModal, type PresetPatchPayload } from './components/DispatchRequestModal';
 import { KakaoAndBatchView } from './components/KakaoAndBatchView';
+import { PasswordSettingsModal } from './components/PasswordSettingsModal';
 import { StandardCriteriaView } from './components/StandardCriteriaView';
-import { INITIAL_DISPATCHES, TONNAGE_ORDER } from './data/standards';
-import { DispatchEntry } from './types/dispatch';
+import {
+  DEFAULT_BODY_TYPES,
+  DEFAULT_CATEGORIES,
+  DEFAULT_ITEM_NAME_LABEL,
+  DEFAULT_NOTES_LABEL,
+  DEFAULT_REQUESTERS,
+  KNOWN_LOCATIONS,
+  TONNAGE_ORDER,
+} from './data/standards';
+import { DispatchEntry, DispatchStatus } from './types/dispatch';
 import {
   calculateRecommendedTonnage,
   detectRouteOverlaps,
   exportDispatchesToCsv,
-  formatConsolidatedTonnage,
   renumberDispatchesByMonth,
 } from './utils/dispatchEngine';
 
 type ActiveView = 'ledger' | 'standards' | 'kakao_batch';
-
-const STORAGE_KEY = 'advanced_eng_freight_ledger_v1';
 
 function getCurrentSopPhase(): { stage: string; timeInfo: string } {
   const now = new Date();
@@ -45,40 +52,201 @@ function getCurrentSopPhase(): { stage: string; timeInfo: string } {
 }
 
 export default function App() {
-  const [entries, setEntries] = useState<DispatchEntry[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return renumberDispatchesByMonth(parsed);
-        }
-      }
-    } catch {
-      // Ignore storage error
-    }
-    return renumberDispatchesByMonth(INITIAL_DISPATCHES);
-  });
+  // Session token is held strictly in JS/React memory (never in localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authInitialized, setAuthInitialized] = useState<boolean>(true);
+  const [envManagedPassword, setEnvManagedPassword] = useState<boolean>(false);
+  const [checkingAuth, setCheckingAuth] = useState<boolean>(true);
+
+  const [entries, setEntries] = useState<DispatchEntry[]>([]);
+  const [requesterPresets, setRequesterPresets] = useState<string[]>(DEFAULT_REQUESTERS);
+  const [originManagerPresets, setOriginManagerPresets] = useState<string[]>(DEFAULT_REQUESTERS);
+  const [waypointManagerPresets, setWaypointManagerPresets] = useState<string[]>(DEFAULT_REQUESTERS);
+  const [destinationManagerPresets, setDestinationManagerPresets] = useState<string[]>(DEFAULT_REQUESTERS);
+  const [locationPresets, setLocationPresets] = useState<string[]>(KNOWN_LOCATIONS);
+  const [categoryPresets, setCategoryPresets] = useState<string[]>(DEFAULT_CATEGORIES);
+  const [tonnagePresets, setTonnagePresets] = useState<string[]>(TONNAGE_ORDER);
+  const [bodyTypePresets, setBodyTypePresets] = useState<string[]>(DEFAULT_BODY_TYPES);
+  const [notesLabel, setNotesLabel] = useState<string>(DEFAULT_NOTES_LABEL);
+  const [itemNameLabel, setItemNameLabel] = useState<string>(DEFAULT_ITEM_NAME_LABEL);
+  const [loadingEntries, setLoadingEntries] = useState<boolean>(false);
+  const [apiError, setApiError] = useState<string>('');
 
   const [activeView, setActiveView] = useState<ActiveView>('ledger');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<DispatchEntry | null>(null);
   const [selectedEntryForKakao, setSelectedEntryForKakao] = useState<DispatchEntry | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [sopPhase, setSopPhase] = useState(getCurrentSopPhase);
 
-  useEffect(() => {
+  const checkAuthStatus = useCallback(async () => {
+    setCheckingAuth(true);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+      const res = await fetch('/api/auth/status');
+      const data = await res.json();
+      setAuthInitialized(Boolean(data.initialized));
+      setEnvManagedPassword(Boolean(data.envManaged));
+      if (!data.authenticated) {
+        setAuthToken(null);
+      }
     } catch {
-      // Ignore quota errors
+      setApiError('서버 상태를 확인하지 못했습니다.');
+    } finally {
+      setCheckingAuth(false);
     }
-  }, [entries]);
+  }, []);
+
+  useEffect(() => {
+    void checkAuthStatus();
+  }, [checkAuthStatus]);
 
   useEffect(() => {
     const timer = setInterval(() => setSopPhase(getCurrentSopPhase()), 60000);
     return () => clearInterval(timer);
   }, []);
+
+  const authorizedFetch = useCallback(
+    async (url: string, options: RequestInit = {}) => {
+      if (!authToken) {
+        throw new Error('UNAUTHENTICATED');
+      }
+      const headers = new Headers(options.headers || {});
+      headers.set('Authorization', `Bearer ${authToken}`);
+      if (options.body && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      const res = await fetch(url, { ...options, headers });
+      if (res.status === 401) {
+        setAuthToken(null);
+        setAuthInitialized(true);
+        throw new Error('인증이 만료되었거나 비밀번호가 변경되었습니다. 다시 로그인해 주세요.');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || '요청 처리 중 오류가 발생했습니다.');
+      }
+      return data;
+    },
+    [authToken]
+  );
+
+  const loadDispatches = useCallback(async () => {
+    if (!authToken) return;
+    setLoadingEntries(true);
+    setApiError('');
+    try {
+      const [dispatchData, presetsData] = await Promise.all([
+        authorizedFetch('/api/dispatches'),
+        authorizedFetch('/api/presets'),
+      ]);
+      if (Array.isArray(dispatchData.entries)) {
+        setEntries(renumberDispatchesByMonth(dispatchData.entries));
+      }
+      if (Array.isArray(presetsData.requesters)) {
+        setRequesterPresets(presetsData.requesters);
+        setOriginManagerPresets(presetsData.requesters);
+        setWaypointManagerPresets(presetsData.requesters);
+        setDestinationManagerPresets(presetsData.requesters);
+      }
+      if (Array.isArray(presetsData.locations)) {
+        setLocationPresets(presetsData.locations);
+      }
+      if (Array.isArray(presetsData.categories)) {
+        setCategoryPresets(presetsData.categories);
+      }
+      if (Array.isArray(presetsData.tonnages)) {
+        setTonnagePresets(presetsData.tonnages);
+      }
+      if (Array.isArray(presetsData.bodyTypes)) {
+        setBodyTypePresets(presetsData.bodyTypes);
+      }
+      if (typeof presetsData.notesLabel === 'string' && presetsData.notesLabel.trim()) {
+        setNotesLabel(presetsData.notesLabel);
+      }
+      if (typeof presetsData.itemNameLabel === 'string' && presetsData.itemNameLabel.trim()) {
+        setItemNameLabel(presetsData.itemNameLabel);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'UNAUTHENTICATED') {
+        setApiError(err.message);
+      }
+    } finally {
+      setLoadingEntries(false);
+    }
+  }, [authToken, authorizedFetch]);
+
+  const handleUpdatePresets = useCallback(
+    async (patch: PresetPatchPayload) => {
+      setApiError('');
+      try {
+        const result = await authorizedFetch('/api/presets', {
+          method: 'PUT',
+          body: JSON.stringify(patch),
+        });
+        if (Array.isArray(result.requesters)) {
+          setRequesterPresets(result.requesters);
+          setOriginManagerPresets(result.requesters);
+          setWaypointManagerPresets(result.requesters);
+          setDestinationManagerPresets(result.requesters);
+        }
+        if (Array.isArray(result.locations)) {
+          setLocationPresets(result.locations);
+        }
+        if (Array.isArray(result.categories)) {
+          setCategoryPresets(result.categories);
+        }
+        if (Array.isArray(result.tonnages)) {
+          setTonnagePresets(result.tonnages);
+        }
+        if (Array.isArray(result.bodyTypes)) {
+          setBodyTypePresets(result.bodyTypes);
+        }
+        if (typeof result.notesLabel === 'string' && result.notesLabel.trim()) {
+          setNotesLabel(result.notesLabel);
+        }
+        if (typeof result.itemNameLabel === 'string' && result.itemNameLabel.trim()) {
+          setItemNameLabel(result.itemNameLabel);
+        }
+      } catch (err) {
+        if (err instanceof Error) setApiError(err.message);
+      }
+    },
+    [authorizedFetch]
+  );
+
+  useEffect(() => {
+    if (authToken) {
+      void loadDispatches();
+    } else {
+      setEntries([]);
+    }
+  }, [authToken, loadDispatches]);
+
+  const handleAuthenticated = (token: string, envManaged: boolean) => {
+    setAuthToken(token);
+    setAuthInitialized(true);
+    setEnvManagedPassword(envManaged);
+    setApiError('');
+  };
+
+  const handleLogout = async () => {
+    try {
+      if (authToken) {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+      }
+    } catch {
+      // Ignore logout network failures
+    } finally {
+      setAuthToken(null);
+      setEntries([]);
+      setIsPasswordModalOpen(false);
+      setIsModalOpen(false);
+    }
+  };
 
   const overlapMap = useMemo(() => detectRouteOverlaps(entries), [entries]);
 
@@ -130,64 +298,110 @@ export default function App() {
     };
   }, [entries, overlapMap]);
 
-  const handleSaveEntry = (data: Omit<DispatchEntry, 'id' | 'no'>, existingId?: string) => {
-    if (existingId) {
-      setEntries((prev) =>
-        renumberDispatchesByMonth(
-          prev.map((item) => (item.id === existingId ? { ...item, ...data } : item))
-        )
-      );
-    } else {
-      setEntries((prev) => {
-        const newEntry: DispatchEntry = {
-          id: `disp-${Date.now()}`,
-          no: prev.length + 1,
-          ...data,
-        };
-        return renumberDispatchesByMonth([...prev, newEntry]);
-      });
+  const handleSaveEntry = async (data: Omit<DispatchEntry, 'id' | 'no'>, existingId?: string) => {
+    setApiError('');
+    try {
+      const result = existingId
+        ? await authorizedFetch(`/api/dispatches/${encodeURIComponent(existingId)}`, {
+            method: 'PUT',
+            body: JSON.stringify(data),
+          })
+        : await authorizedFetch('/api/dispatches', {
+            method: 'POST',
+            body: JSON.stringify(data),
+          });
+      if (Array.isArray(result.entries)) {
+        setEntries(renumberDispatchesByMonth(result.entries));
+      }
+      setEditingEntry(null);
+    } catch (err) {
+      if (err instanceof Error) setApiError(err.message);
     }
-    setEditingEntry(null);
   };
 
-  const handleDeleteEntry = (id: string) => {
-    setEntries((prev) => renumberDispatchesByMonth(prev.filter((item) => item.id !== id)));
+  const handleDeleteEntry = async (id: string) => {
+    setApiError('');
+    try {
+      const result = await authorizedFetch(`/api/dispatches/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (Array.isArray(result.entries)) {
+        setEntries(renumberDispatchesByMonth(result.entries));
+      }
+    } catch (err) {
+      if (err instanceof Error) setApiError(err.message);
+    }
   };
 
-  const handleUpdateConfirmedTonnage = (id: string, confirmed: string, noteAppend?: string) => {
-    setEntries((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        const nextNotes = noteAppend
-          ? item.notes
-            ? `${item.notes} / ${noteAppend}`
-            : noteAppend
-          : item.notes;
-        return {
-          ...item,
-          confirmedTonnage: confirmed,
-          notes: nextNotes,
-        };
-      })
-    );
+  const handleUpdateConfirmedTonnage = async (
+    id: string,
+    confirmed: string,
+    noteAppend?: string
+  ) => {
+    setApiError('');
+    try {
+      const result = await authorizedFetch(`/api/dispatches/${encodeURIComponent(id)}/confirmed`, {
+        method: 'PATCH',
+        body: JSON.stringify({ confirmedTonnage: confirmed, noteAppend }),
+      });
+      if (Array.isArray(result.entries)) {
+        setEntries(renumberDispatchesByMonth(result.entries));
+      }
+    } catch (err) {
+      if (err instanceof Error) setApiError(err.message);
+    }
   };
 
-  const handleConsolidate = (id: string, anchorEntry: DispatchEntry, combinedNote: string) => {
-    setEntries((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        return {
-          ...item,
-          confirmedTonnage: formatConsolidatedTonnage(item, anchorEntry),
-          notes: combinedNote,
-        };
-      })
-    );
+  const handleUpdateDispatchStatus = async (id: string, dispatchStatus: DispatchStatus) => {
+    setApiError('');
+    try {
+      const result = await authorizedFetch(`/api/dispatches/${encodeURIComponent(id)}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ dispatchStatus }),
+      });
+      if (Array.isArray(result.entries)) {
+        setEntries(renumberDispatchesByMonth(result.entries));
+      }
+    } catch (err) {
+      if (err instanceof Error) setApiError(err.message);
+    }
   };
 
-  const handleResetSamples = () => {
-    setEntries(renumberDispatchesByMonth(INITIAL_DISPATCHES));
-    setConfirmReset(false);
+  const handleConsolidate = async (
+    id: string,
+    anchorEntry: DispatchEntry,
+    combinedNote: string
+  ) => {
+    setApiError('');
+    try {
+      const result = await authorizedFetch(
+        `/api/dispatches/${encodeURIComponent(id)}/consolidate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ anchorId: anchorEntry.id, combinedNote }),
+        }
+      );
+      if (Array.isArray(result.entries)) {
+        setEntries(renumberDispatchesByMonth(result.entries));
+      }
+    } catch (err) {
+      if (err instanceof Error) setApiError(err.message);
+    }
+  };
+
+  const handleResetSamples = async () => {
+    setApiError('');
+    try {
+      const result = await authorizedFetch('/api/dispatches/reset', {
+        method: 'POST',
+      });
+      if (Array.isArray(result.entries)) {
+        setEntries(renumberDispatchesByMonth(result.entries));
+      }
+      setConfirmReset(false);
+    } catch (err) {
+      if (err instanceof Error) setApiError(err.message);
+    }
   };
 
   const handleOpenNewModal = () => {
@@ -204,6 +418,23 @@ export default function App() {
     setSelectedEntryForKakao(entry);
     setActiveView('kakao_batch');
   };
+
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-xs text-slate-500">
+        접속 보안 상태를 확인하고 있습니다...
+      </div>
+    );
+  }
+
+  if (!authToken) {
+    return (
+      <AccessGate
+        initialized={authInitialized}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
@@ -325,6 +556,24 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setIsPasswordModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              비밀번호 설정
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              잠금
+            </button>
+
+            <button
+              type="button"
               onClick={() => exportDispatchesToCsv(entries, overlapMap)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
             >
@@ -363,6 +612,19 @@ export default function App() {
           </div>
         </div>
 
+        {apiError && (
+          <div className="bg-red-50 border border-red-200 text-red-800 text-xs font-medium rounded-lg px-4 py-2.5 flex items-center justify-between gap-3">
+            <span>{apiError}</span>
+            <button
+              type="button"
+              onClick={() => setApiError('')}
+              className="text-red-700 underline shrink-0"
+            >
+              닫기
+            </button>
+          </div>
+        )}
+
         {/* 4-Column Operational KPI Strip */}
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4">
@@ -372,7 +634,11 @@ export default function App() {
                 {summary.total}건
               </span>
               <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums">
-                {summary.pendingCount > 0 ? `검증대기 ${summary.pendingCount}건` : '전건 검증 반영'}
+                {loadingEntries
+                  ? 'SQLite 불러오는 중...'
+                  : summary.pendingCount > 0
+                    ? `검증대기 ${summary.pendingCount}건`
+                    : '전건 검증 반영'}
               </span>
             </div>
           </div>
@@ -421,9 +687,13 @@ export default function App() {
           <DispatchLedgerTable
             entries={entries}
             overlapMap={overlapMap}
+            notesLabel={notesLabel}
+            itemNameLabel={itemNameLabel}
+            categoryOptions={categoryPresets}
             onEdit={handleOpenEditModal}
             onDelete={handleDeleteEntry}
             onUpdateConfirmedTonnage={handleUpdateConfirmedTonnage}
+            onUpdateDispatchStatus={handleUpdateDispatchStatus}
             onConsolidate={handleConsolidate}
             onOpenKakaoCopy={handleOpenKakaoCopy}
           />
@@ -444,11 +714,31 @@ export default function App() {
         isOpen={isModalOpen}
         editingEntry={editingEntry}
         existingEntries={entries}
+        requesterPresets={requesterPresets}
+        originManagerPresets={originManagerPresets}
+        waypointManagerPresets={waypointManagerPresets}
+        destinationManagerPresets={destinationManagerPresets}
+        locationPresets={locationPresets}
+        categoryPresets={categoryPresets}
+        tonnagePresets={tonnagePresets}
+        bodyTypePresets={bodyTypePresets}
+        notesLabel={notesLabel}
+        itemNameLabel={itemNameLabel}
+        onUpdatePresets={handleUpdatePresets}
         onClose={() => {
           setIsModalOpen(false);
           setEditingEntry(null);
         }}
         onSave={handleSaveEntry}
+      />
+
+      {/* User Access Password Settings Modal */}
+      <PasswordSettingsModal
+        isOpen={isPasswordModalOpen}
+        authToken={authToken}
+        envManaged={envManagedPassword}
+        onClose={() => setIsPasswordModalOpen(false)}
+        onLogout={handleLogout}
       />
     </div>
   );

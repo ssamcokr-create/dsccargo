@@ -523,13 +523,18 @@ export function generateKakaoRequestText(entry: Partial<DispatchEntry>): string 
   const ton = (entry.requestedTonnage || '').replace('톤', '').trim();
   const vCount = entry.vehicleCount ?? 1;
 
+  const formatSiteLine = (name?: string, addr?: string, manager?: string, phone?: string) => {
+    const contactPart = [manager?.trim(), phone?.trim()].filter(Boolean).join(' ');
+    return [name?.trim(), addr?.trim(), contactPart].filter(Boolean).join(' / ');
+  };
+
   return `[선행기술팀 배차 요청] (익일 배차 전일 15:00 마감)
 1) 요청자 / 연락처 : ${requesterLine}
 2) 희망 상차일시 : ${loadDateText}
 3) 희망 하차일시 : ${unloadDateText}
-4) 출발지 (업체명 / 주소 / 담당자·연락처) : ${entry.origin || ''}
-5) 경유지 (있을 경우 기재, 없으면 생략) : ${entry.waypoints && entry.waypoints !== '-' ? entry.waypoints : '없음'}
-6) 도착지 (업체명 / 주소 / 담당자·연락처) : ${entry.destination || ''}
+4) 출발지 (업체명 / 주소 / 담당자·연락처) : ${formatSiteLine(entry.origin, entry.originAddress, entry.originManager, entry.originPhone)}
+5) 경유지 (있을 경우 기재, 없으면 생략) : ${entry.waypoints && entry.waypoints !== '-' ? formatSiteLine(entry.waypoints, entry.waypointsAddress, entry.waypointsManager, entry.waypointsPhone) : '없음'}
+6) 도착지 (업체명 / 주소 / 담당자·연락처) : ${formatSiteLine(entry.destination, entry.destinationAddress, entry.destinationManager, entry.destinationPhone)}
 7) 품목 및 적재 물량 (필수 기재) : ${entry.itemName || ''}
   - 부품 (1100×1100 PLT) : ${pltCount} 매 (총 중량 약 ${hasJig ? '' : weightText} kg)
   - 지그·설비 (가로×세로×높이) : ${hasJig ? entry.jigSpec : '-'} mm / ${hasJig ? (entry.jigQty || 1) : 0} 대 (총 중량 약 ${weightText} kg)
@@ -611,7 +616,19 @@ export function parseKakaoRequestText(raw: string): Partial<DispatchEntry> {
   if (pltCount > 0 && jigSpec !== '-') itemCategory = '혼적';
   else if (jigSpec !== '-') itemCategory = '용접지그';
 
-  const cleanSite = (s: string) => s.split('/')[0].trim();
+  const parseSiteLine = (rawSite: string) => {
+    const parts = rawSite.split('/').map((s) => s.trim());
+    return {
+      name: parts[0] || '',
+      address: parts[1] || '',
+      phone: parts.slice(2).join(' / ') || '',
+    };
+  };
+
+  const parsedOrigin = parseSiteLine(originRaw);
+  const parsedWaypoint = parseSiteLine(waypointRaw);
+  const parsedDest = parseSiteLine(destRaw);
+  const hasWaypoint = Boolean(parsedWaypoint.name) && !/^(없음|생략|-)$/i.test(parsedWaypoint.name);
 
   return {
     requester: requesterRaw || undefined,
@@ -620,10 +637,15 @@ export function parseKakaoRequestText(raw: string): Partial<DispatchEntry> {
     loadingTime: loadInfo.time,
     unloadingDate: unloadInfo.date,
     unloadingTime: unloadInfo.time,
-    origin: cleanSite(originRaw),
-    waypoints:
-      !waypointRaw || /^(없음|생략|-)$/i.test(waypointRaw) ? '-' : cleanSite(waypointRaw),
-    destination: cleanSite(destRaw),
+    origin: parsedOrigin.name,
+    originAddress: parsedOrigin.address,
+    originPhone: parsedOrigin.phone,
+    waypoints: hasWaypoint ? parsedWaypoint.name : '-',
+    waypointsAddress: hasWaypoint ? parsedWaypoint.address : '',
+    waypointsPhone: hasWaypoint ? parsedWaypoint.phone : '',
+    destination: parsedDest.name,
+    destinationAddress: parsedDest.address,
+    destinationPhone: parsedDest.phone,
     itemCategory,
     itemName: itemHeader || (jigSpec !== '-' ? '용접지그 이송' : '부품 이송'),
     pltCount,
@@ -660,10 +682,18 @@ export function generateCarrierBatchOrderText(
 
   primaryEntries.forEach((entry, idx) => {
     const attached = mergedEntries.filter((m) => doesConsolidatedMatchAnchor(m, entry));
+    const formatStop = (name: string, addr?: string, manager?: string, phone?: string) => {
+      const contact = [manager?.trim(), phone?.trim()].filter(Boolean).join(' ');
+      const extra = [addr?.trim(), contact].filter(Boolean).join(' / ');
+      return extra ? `${name} (${extra})` : name;
+    };
+    const originLabel = formatStop(entry.origin, entry.originAddress, entry.originManager, entry.originPhone);
+    const destLabel = formatStop(entry.destination, entry.destinationAddress, entry.destinationManager, entry.destinationPhone);
+    const waypointLabel = formatStop(entry.waypoints, entry.waypointsAddress, entry.waypointsManager, entry.waypointsPhone);
     const route =
       entry.waypoints && entry.waypoints !== '-'
-        ? `${entry.origin} → [경유: ${entry.waypoints}] → ${entry.destination}`
-        : `${entry.origin} → ${entry.destination}`;
+        ? `${originLabel} → [경유: ${waypointLabel}] → ${destLabel}`
+        : `${originLabel} → ${destLabel}`;
 
     const vehicleLabel =
       entry.confirmedTonnage && entry.confirmedTonnage !== '검증대기'
@@ -706,6 +736,7 @@ export function exportDispatchesToCsv(
 ): void {
   const headers = [
     'NO',
+    '배차상태',
     '요청일',
     '상차예정일',
     '요청자',
@@ -745,6 +776,7 @@ export function exportDispatchesToCsv(
     const overlap = overlapMap[e.id]?.status || '정상';
     return [
       formatMonthlyNo(e),
+      e.dispatchStatus || '-',
       e.requestDate,
       e.loadingDate,
       e.requester,

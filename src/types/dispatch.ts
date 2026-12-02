@@ -38,9 +38,12 @@ export interface SopStep {
   blockPoint: string;
 }
 
+export type DispatchStatus = '' | '배차완료' | '배차취소' | '배차대기';
+
 export interface DispatchEntry {
   id: string;
   no: number;
+  dispatchStatus?: DispatchStatus;
   requestDate: string;      // YYYY-MM-DD
   loadingDate: string;      // YYYY-MM-DD (상차예정일)
   loadingTime?: string;     // e.g. '오전 09시'
@@ -55,8 +58,17 @@ export interface DispatchEntry {
   jigQty?: number;          // 지그 대수 (default 1 when jigSpec !== '-')
   totalWeightKg: number;    // 총중량 (kg)
   origin: string;           // 출발지
+  originAddress?: string;   // 출발지 주소
+  originManager?: string;   // 출발지 담당자
+  originPhone?: string;     // 출발지 전화번호
   waypoints: string;        // 경유지 or '-'
+  waypointsAddress?: string;// 경유지 주소
+  waypointsPhone?: string;  // 경유지 전화번호
+  waypointsManager?: string;// 경유지 담당자
   destination: string;      // 도착지
+  destinationAddress?: string; // 도착지 주소
+  destinationPhone?: string;   // 도착지 전화번호
+  destinationManager?: string; // 도착지 담당자
   requestedTonnage: string;
   requestedBodyType: string;
   vehicleCount?: number;
