@@ -1,13 +1,21 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 
+export interface SessionAuthMeta {
+  promptAfterMs: number;
+  graceMs: number;
+  expiresAt: number;
+}
+
 interface AccessGateProps {
   initialized: boolean;
-  onAuthenticated: (token: string, envManaged: boolean) => void;
+  noticeMessage?: string;
+  onAuthenticated: (token: string, envManaged: boolean, meta?: SessionAuthMeta) => void;
 }
 
 export const AccessGate: React.FC<AccessGateProps> = ({
   initialized,
+  noticeMessage,
   onAuthenticated,
 }) => {
   const [password, setPassword] = useState('');
@@ -51,7 +59,17 @@ export const AccessGate: React.FC<AccessGateProps> = ({
         return;
       }
       if (data.token) {
-        onAuthenticated(data.token, Boolean(data.envManaged));
+        const meta: SessionAuthMeta | undefined =
+          typeof data.promptAfterMs === 'number' &&
+          typeof data.graceMs === 'number' &&
+          typeof data.expiresAt === 'number'
+            ? {
+                promptAfterMs: data.promptAfterMs,
+                graceMs: data.graceMs,
+                expiresAt: data.expiresAt,
+              }
+            : undefined;
+        onAuthenticated(data.token, Boolean(data.envManaged), meta);
       } else {
         setErrorMsg('인증 토큰을 발급받지 못했습니다.');
       }
@@ -88,6 +106,12 @@ export const AccessGate: React.FC<AccessGateProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {noticeMessage && (
+            <div className="text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+              {noticeMessage}
+            </div>
+          )}
+
           {!initialized && (
             <div className="flex items-start gap-2.5 bg-blue-50 border border-blue-200 rounded-lg px-3.5 py-2.5 text-xs text-blue-950 leading-relaxed">
               <ShieldCheck className="w-4 h-4 text-blue-800 shrink-0 mt-0.5" />

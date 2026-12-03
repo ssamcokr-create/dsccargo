@@ -3,13 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, KeyRound, Lock, Plus, RotateCcw } from 'lucide-react';
-import { AccessGate } from './components/AccessGate';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DatabaseBackup, Download, KeyRound, Lock, Plus, RotateCcw } from 'lucide-react';
+import { AccessGate, type SessionAuthMeta } from './components/AccessGate';
+import { BackupRestoreModal, type RestoreBackupPayload } from './components/BackupRestoreModal';
 import { DispatchLedgerTable } from './components/DispatchLedgerTable';
 import { DispatchRequestModal, type PresetPatchPayload } from './components/DispatchRequestModal';
 import { KakaoAndBatchView } from './components/KakaoAndBatchView';
 import { PasswordSettingsModal } from './components/PasswordSettingsModal';
+import { SessionConfirmModal } from './components/SessionConfirmModal';
 import { StandardCriteriaView } from './components/StandardCriteriaView';
 import {
   DEFAULT_BODY_TYPES,
@@ -29,6 +31,16 @@ import {
 } from './utils/dispatchEngine';
 
 type ActiveView = 'ledger' | 'standards' | 'kakao_batch';
+
+const DEFAULT_SESSION_PROMPT_MS = 15 * 60 * 1000;
+const DEFAULT_SESSION_GRACE_MS = 2 * 60 * 1000;
+
+interface SessionTimingState {
+  cycleStartedAt: number;
+  promptAfterMs: number;
+  graceMs: number;
+  expiresAt: number;
+}
 
 function getCurrentSopPhase(): { stage: string; timeInfo: string } {
   const now = new Date();
@@ -57,6 +69,13 @@ export default function App() {
   const [authInitialized, setAuthInitialized] = useState<boolean>(true);
   const [envManagedPassword, setEnvManagedPassword] = useState<boolean>(false);
   const [checkingAuth, setCheckingAuth] = useState<boolean>(true);
+  const [authNotice, setAuthNotice] = useState<string>('');
+  const [sessionTiming, setSessionTiming] = useState<SessionTimingState | null>(null);
+  const [showSessionPrompt, setShowSessionPrompt] = useState<boolean>(false);
+  const [sessionRemainingSec, setSessionRemainingSec] = useState<number>(120);
+  const [extendingSession, setExtendingSession] = useState<boolean>(false);
+  const [sessionPromptError, setSessionPromptError] = useState<string>('');
+  const wsRef = useRef<WebSocket | null>(null);
 
   const [entries, setEntries] = useState<DispatchEntry[]>([]);
   const [requesterPresets, setRequesterPresets] = useState<string[]>(DEFAULT_REQUESTERS);
@@ -75,6 +94,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('ledger');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
+  const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<DispatchEntry | null>(null);
   const [selectedEntryForKakao, setSelectedEntryForKakao] = useState<DispatchEntry | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -106,6 +126,29 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
+  const clearSessionState = useCallback((notice = '') => {
+    if (wsRef.current) {
+      try {
+        wsRef.current.close(1000, 'session_cleared');
+      } catch {
+        // Ignore close errors
+      }
+      wsRef.current = null;
+    }
+    setAuthToken(null);
+    setSessionTiming(null);
+    setShowSessionPrompt(false);
+    setSessionPromptError('');
+    setEntries([]);
+    setIsPasswordModalOpen(false);
+    setIsBackupModalOpen(false);
+    setIsModalOpen(false);
+    setEditingEntry(null);
+    if (notice) {
+      setAuthNotice(notice);
+    }
+  }, []);
+
   const authorizedFetch = useCallback(
     async (url: string, options: RequestInit = {}) => {
       if (!authToken) {
@@ -118,8 +161,8 @@ export default function App() {
       }
       const res = await fetch(url, { ...options, headers });
       if (res.status === 401) {
-        setAuthToken(null);
         setAuthInitialized(true);
+        clearSessionState('접속 시간이 만료되었거나 비밀번호가 변경되었습니다. 다시 비밀번호를 입력해 주세요.');
         throw new Error('인증이 만료되었거나 비밀번호가 변경되었습니다. 다시 로그인해 주세요.');
       }
       const data = await res.json().catch(() => ({}));
@@ -128,8 +171,36 @@ export default function App() {
       }
       return data;
     },
-    [authToken]
+    [authToken, clearSessionState]
   );
+
+  const applyPresetsData = useCallback((presetsData: Record<string, unknown>) => {
+    if (Array.isArray(presetsData.requesters)) {
+      const reqList = presetsData.requesters as string[];
+      setRequesterPresets(reqList);
+      setOriginManagerPresets(reqList);
+      setWaypointManagerPresets(reqList);
+      setDestinationManagerPresets(reqList);
+    }
+    if (Array.isArray(presetsData.locations)) {
+      setLocationPresets(presetsData.locations as string[]);
+    }
+    if (Array.isArray(presetsData.categories)) {
+      setCategoryPresets(presetsData.categories as string[]);
+    }
+    if (Array.isArray(presetsData.tonnages)) {
+      setTonnagePresets(presetsData.tonnages as string[]);
+    }
+    if (Array.isArray(presetsData.bodyTypes)) {
+      setBodyTypePresets(presetsData.bodyTypes as string[]);
+    }
+    if (typeof presetsData.notesLabel === 'string' && presetsData.notesLabel.trim()) {
+      setNotesLabel(presetsData.notesLabel);
+    }
+    if (typeof presetsData.itemNameLabel === 'string' && presetsData.itemNameLabel.trim()) {
+      setItemNameLabel(presetsData.itemNameLabel);
+    }
+  }, []);
 
   const loadDispatches = useCallback(async () => {
     if (!authToken) return;
@@ -143,30 +214,7 @@ export default function App() {
       if (Array.isArray(dispatchData.entries)) {
         setEntries(renumberDispatchesByMonth(dispatchData.entries));
       }
-      if (Array.isArray(presetsData.requesters)) {
-        setRequesterPresets(presetsData.requesters);
-        setOriginManagerPresets(presetsData.requesters);
-        setWaypointManagerPresets(presetsData.requesters);
-        setDestinationManagerPresets(presetsData.requesters);
-      }
-      if (Array.isArray(presetsData.locations)) {
-        setLocationPresets(presetsData.locations);
-      }
-      if (Array.isArray(presetsData.categories)) {
-        setCategoryPresets(presetsData.categories);
-      }
-      if (Array.isArray(presetsData.tonnages)) {
-        setTonnagePresets(presetsData.tonnages);
-      }
-      if (Array.isArray(presetsData.bodyTypes)) {
-        setBodyTypePresets(presetsData.bodyTypes);
-      }
-      if (typeof presetsData.notesLabel === 'string' && presetsData.notesLabel.trim()) {
-        setNotesLabel(presetsData.notesLabel);
-      }
-      if (typeof presetsData.itemNameLabel === 'string' && presetsData.itemNameLabel.trim()) {
-        setItemNameLabel(presetsData.itemNameLabel);
-      }
+      applyPresetsData(presetsData as Record<string, unknown>);
     } catch (err) {
       if (err instanceof Error && err.message !== 'UNAUTHENTICATED') {
         setApiError(err.message);
@@ -174,7 +222,7 @@ export default function App() {
     } finally {
       setLoadingEntries(false);
     }
-  }, [authToken, authorizedFetch]);
+  }, [authToken, authorizedFetch, applyPresetsData]);
 
   const handleUpdatePresets = useCallback(
     async (patch: PresetPatchPayload) => {
@@ -184,35 +232,12 @@ export default function App() {
           method: 'PUT',
           body: JSON.stringify(patch),
         });
-        if (Array.isArray(result.requesters)) {
-          setRequesterPresets(result.requesters);
-          setOriginManagerPresets(result.requesters);
-          setWaypointManagerPresets(result.requesters);
-          setDestinationManagerPresets(result.requesters);
-        }
-        if (Array.isArray(result.locations)) {
-          setLocationPresets(result.locations);
-        }
-        if (Array.isArray(result.categories)) {
-          setCategoryPresets(result.categories);
-        }
-        if (Array.isArray(result.tonnages)) {
-          setTonnagePresets(result.tonnages);
-        }
-        if (Array.isArray(result.bodyTypes)) {
-          setBodyTypePresets(result.bodyTypes);
-        }
-        if (typeof result.notesLabel === 'string' && result.notesLabel.trim()) {
-          setNotesLabel(result.notesLabel);
-        }
-        if (typeof result.itemNameLabel === 'string' && result.itemNameLabel.trim()) {
-          setItemNameLabel(result.itemNameLabel);
-        }
+        applyPresetsData(result as Record<string, unknown>);
       } catch (err) {
         if (err instanceof Error) setApiError(err.message);
       }
     },
-    [authorizedFetch]
+    [authorizedFetch, applyPresetsData]
   );
 
   useEffect(() => {
@@ -223,28 +248,232 @@ export default function App() {
     }
   }, [authToken, loadDispatches]);
 
-  const handleAuthenticated = (token: string, envManaged: boolean) => {
+  // Real-time WebSocket synchronization across all connected users
+  useEffect(() => {
+    if (!authToken) {
+      if (wsRef.current) {
+        try {
+          wsRef.current.close(1000, 'unauthenticated');
+        } catch {
+          // Ignore close errors
+        }
+        wsRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let reconnectAttempt = 0;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+    const connect = () => {
+      if (cancelled) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/ws`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled) {
+          ws.close(1000, 'cancelled');
+          return;
+        }
+        reconnectAttempt = 0;
+        ws.send(JSON.stringify({ type: 'auth', token: authToken }));
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25_000);
+      };
+
+      ws.onmessage = (event) => {
+        if (cancelled) return;
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(event.data as string) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (msg.type === 'dispatches:sync' && Array.isArray(msg.entries)) {
+          setEntries(renumberDispatchesByMonth(msg.entries as DispatchEntry[]));
+        } else if (msg.type === 'presets:sync' && msg.presets && typeof msg.presets === 'object') {
+          applyPresetsData(msg.presets as Record<string, unknown>);
+        } else if (msg.type === 'session:expired' || msg.type === 'auth:error') {
+          cancelled = true;
+          clearSessionState('접속 시간이 만료되었거나 다른 세션에서 잠금되었습니다. 다시 비밀번호를 입력해 주세요.');
+        }
+      };
+
+      ws.onclose = (event) => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        if (cancelled || event.code === 4401) {
+          return;
+        }
+        const delayMs = Math.min(10_000, 1000 * Math.pow(2, reconnectAttempt));
+        reconnectAttempt += 1;
+        reconnectTimer = setTimeout(connect, delayMs);
+      };
+
+      ws.onerror = () => {
+        // Error will trigger onclose which handles reconnect cleanly
+      };
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
+      if (wsRef.current) {
+        try {
+          wsRef.current.close(1000, 'cleanup');
+        } catch {
+          // Ignore close errors
+        }
+        wsRef.current = null;
+      }
+    };
+  }, [authToken, applyPresetsData, clearSessionState]);
+
+  // 15-minute session elapsed confirmation trigger + tab wake-up check
+  useEffect(() => {
+    if (!authToken || !sessionTiming || showSessionPrompt) return;
+
+    const evaluateSessionClock = () => {
+      const now = Date.now();
+      if (now >= sessionTiming.expiresAt) {
+        clearSessionState('접속 유지 확인 시간이 초과되어 보안상 자동 잠금되었습니다.');
+        return;
+      }
+      const promptAt = sessionTiming.cycleStartedAt + sessionTiming.promptAfterMs;
+      if (now >= promptAt) {
+        setSessionRemainingSec(Math.max(1, Math.ceil((sessionTiming.expiresAt - now) / 1000)));
+        setSessionPromptError('');
+        setShowSessionPrompt(true);
+      }
+    };
+
+    const now = Date.now();
+    const promptAt = sessionTiming.cycleStartedAt + sessionTiming.promptAfterMs;
+    const msUntilPrompt = Math.max(0, promptAt - now);
+    const promptTimer = setTimeout(evaluateSessionClock, msUntilPrompt);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        evaluateSessionClock();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      clearTimeout(promptTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [authToken, sessionTiming, showSessionPrompt, clearSessionState]);
+
+  // Live grace countdown while the 15-minute confirmation modal is open
+  useEffect(() => {
+    if (!authToken || !sessionTiming || !showSessionPrompt) return;
+
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((sessionTiming.expiresAt - Date.now()) / 1000));
+      setSessionRemainingSec(remaining);
+      if (remaining <= 0) {
+        clearSessionState('접속 유지 확인 시간이 초과되어 보안상 자동 잠금되었습니다.');
+      }
+    };
+
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [authToken, sessionTiming, showSessionPrompt, clearSessionState]);
+
+  const handleAuthenticated = (token: string, envManaged: boolean, meta?: SessionAuthMeta) => {
+    const now = Date.now();
+    const promptAfterMs = meta?.promptAfterMs ?? DEFAULT_SESSION_PROMPT_MS;
+    const graceMs = meta?.graceMs ?? DEFAULT_SESSION_GRACE_MS;
+    const expiresAt = meta?.expiresAt ?? now + promptAfterMs + graceMs;
+
     setAuthToken(token);
     setAuthInitialized(true);
     setEnvManagedPassword(envManaged);
+    setAuthNotice('');
     setApiError('');
+    setShowSessionPrompt(false);
+    setSessionPromptError('');
+    setSessionTiming({
+      cycleStartedAt: now,
+      promptAfterMs,
+      graceMs,
+      expiresAt,
+    });
   };
 
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async () => {
+    const tokenToRevoke = authToken;
+    clearSessionState();
     try {
-      if (authToken) {
+      if (tokenToRevoke) {
         await fetch('/api/auth/logout', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${authToken}` },
+          headers: { Authorization: `Bearer ${tokenToRevoke}` },
         });
       }
     } catch {
       // Ignore logout network failures
+    }
+  }, [authToken, clearSessionState]);
+
+  const handleExtendSession = async () => {
+    if (!authToken || extendingSession) return;
+    setExtendingSession(true);
+    setSessionPromptError('');
+    try {
+      const res = await fetch('/api/auth/extend', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        clearSessionState('접속 시간이 이미 만료되어 자동 잠금되었습니다. 다시 비밀번호를 입력해 주세요.');
+        return;
+      }
+      if (!res.ok) {
+        setSessionPromptError(data.error || '접속 유지 연장에 실패했습니다.');
+        return;
+      }
+      const now = Date.now();
+      const promptAfterMs =
+        typeof data.promptAfterMs === 'number' ? data.promptAfterMs : DEFAULT_SESSION_PROMPT_MS;
+      const graceMs = typeof data.graceMs === 'number' ? data.graceMs : DEFAULT_SESSION_GRACE_MS;
+      const expiresAt =
+        typeof data.expiresAt === 'number' ? data.expiresAt : now + promptAfterMs + graceMs;
+
+      setSessionTiming({
+        cycleStartedAt: now,
+        promptAfterMs,
+        graceMs,
+        expiresAt,
+      });
+      setShowSessionPrompt(false);
+      setSessionPromptError('');
+    } catch {
+      setSessionPromptError('서버 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.');
     } finally {
-      setAuthToken(null);
-      setEntries([]);
-      setIsPasswordModalOpen(false);
-      setIsModalOpen(false);
+      setExtendingSession(false);
     }
   };
 
@@ -298,7 +527,10 @@ export default function App() {
     };
   }, [entries, overlapMap]);
 
-  const handleSaveEntry = async (data: Omit<DispatchEntry, 'id' | 'no'>, existingId?: string) => {
+  const handleSaveEntry = async (
+    data: Omit<DispatchEntry, 'id' | 'no'>,
+    existingId?: string
+  ): Promise<boolean> => {
     setApiError('');
     try {
       const result = existingId
@@ -314,8 +546,10 @@ export default function App() {
         setEntries(renumberDispatchesByMonth(result.entries));
       }
       setEditingEntry(null);
+      return true;
     } catch (err) {
       if (err instanceof Error) setApiError(err.message);
+      return false;
     }
   };
 
@@ -404,6 +638,39 @@ export default function App() {
     }
   };
 
+  const handleExportJsonBackup = async () => {
+    const backup = await authorizedFetch('/api/backup');
+    const jsonText = JSON.stringify(backup, null, 2);
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `선행기술팀_배차관리대장_백업_${stamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRestoreJsonBackup = async (
+    payload: RestoreBackupPayload
+  ): Promise<{ count: number }> => {
+    const result = await authorizedFetch('/api/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (Array.isArray(result.entries)) {
+      setEntries(renumberDispatchesByMonth(result.entries));
+    }
+    if (result.presets && typeof result.presets === 'object') {
+      applyPresetsData(result.presets as Record<string, unknown>);
+    }
+    return { count: typeof result.count === 'number' ? result.count : payload.dispatches.length };
+  };
+
   const handleOpenNewModal = () => {
     setEditingEntry(null);
     setIsModalOpen(true);
@@ -431,6 +698,7 @@ export default function App() {
     return (
       <AccessGate
         initialized={authInitialized}
+        noticeMessage={authNotice}
         onAuthenticated={handleAuthenticated}
       />
     );
@@ -579,6 +847,15 @@ export default function App() {
             >
               <Download className="w-3.5 h-3.5" />
               엑셀(CSV) 내보내기
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsBackupModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-blue-300 bg-white text-blue-900 hover:bg-blue-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <DatabaseBackup className="w-3.5 h-3.5" />
+              백업·복원
             </button>
 
             {confirmReset ? (
@@ -739,6 +1016,25 @@ export default function App() {
         envManaged={envManagedPassword}
         onClose={() => setIsPasswordModalOpen(false)}
         onLogout={handleLogout}
+      />
+
+      {/* 15-Minute Session Keep-Alive Confirmation Popup */}
+      <SessionConfirmModal
+        isOpen={showSessionPrompt}
+        remainingSeconds={sessionRemainingSec}
+        extending={extendingSession}
+        errorMessage={sessionPromptError}
+        onExtend={handleExtendSession}
+        onDisconnect={handleLogout}
+      />
+
+      {/* JSON Backup & Restore Modal (Redeploy Persistence) */}
+      <BackupRestoreModal
+        isOpen={isBackupModalOpen}
+        currentEntryCount={entries.length}
+        onExportBackup={handleExportJsonBackup}
+        onRestoreBackup={handleRestoreJsonBackup}
+        onClose={() => setIsBackupModalOpen(false)}
       />
     </div>
   );

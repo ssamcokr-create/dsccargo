@@ -2,8 +2,10 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { WebSocketServer, WebSocket } from 'ws';
 
 interface DispatchRecord {
   id: string;
@@ -756,7 +758,15 @@ seedInitialDispatchesIfNeeded();
 seedPresetsIfNeeded();
 
 // --- Auth & Password Security Helpers ---
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_PROMPT_MS = Math.max(
+  1000,
+  Number(process.env.SESSION_PROMPT_MS) || 15 * 60 * 1000
+);
+const SESSION_GRACE_MS = Math.max(
+  1000,
+  Number(process.env.SESSION_GRACE_MS) || 2 * 60 * 1000
+);
+const SESSION_TTL_MS = SESSION_PROMPT_MS + SESSION_GRACE_MS;
 const LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const MAX_LOGIN_FAILURES = 10;
 const loginFailures = new Map<string, { count: number; resetAt: number }>();
@@ -805,16 +815,48 @@ function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
 }
 
-function createSession(): string {
+interface SessionGrant {
+  token: string;
+  promptAfterMs: number;
+  graceMs: number;
+  expiresAt: number;
+}
+
+function createSession(): SessionGrant {
   const rawToken = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
+  const expiresAt = now + SESSION_TTL_MS;
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
   db.prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)').run(
     hashToken(rawToken),
     now,
-    now + SESSION_TTL_MS
+    expiresAt
   );
-  return rawToken;
+  return {
+    token: rawToken,
+    promptAfterMs: SESSION_PROMPT_MS,
+    graceMs: SESSION_GRACE_MS,
+    expiresAt,
+  };
+}
+
+function extendSession(token: string): Omit<SessionGrant, 'token'> | null {
+  const now = Date.now();
+  const tokenHash = hashToken(token);
+  const row = db
+    .prepare('SELECT expires_at FROM sessions WHERE token_hash = ?')
+    .get(tokenHash) as { expires_at: number } | undefined;
+  if (!row || row.expires_at <= now) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    return null;
+  }
+  const expiresAt = now + SESSION_TTL_MS;
+  db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(expiresAt, tokenHash);
+  return {
+    promptAfterMs: SESSION_PROMPT_MS,
+    graceMs: SESSION_GRACE_MS,
+    expiresAt,
+  };
 }
 
 function extractBearerToken(req: Request): string | null {
@@ -824,18 +866,23 @@ function extractBearerToken(req: Request): string | null {
   return token || null;
 }
 
-function isTokenValid(token: string | null): boolean {
-  if (!token) return false;
+function getValidSessionExpiresAt(token: string | null): number | null {
+  if (!token) return null;
   const now = Date.now();
+  const tokenHash = hashToken(token);
   const row = db
     .prepare('SELECT expires_at FROM sessions WHERE token_hash = ?')
-    .get(hashToken(token)) as { expires_at: number } | undefined;
-  if (!row) return false;
+    .get(tokenHash) as { expires_at: number } | undefined;
+  if (!row) return null;
   if (row.expires_at <= now) {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
-    return false;
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    return null;
   }
-  return true;
+  return row.expires_at;
+}
+
+function isTokenValid(token: string | null): boolean {
+  return getValidSessionExpiresAt(token) !== null;
 }
 
 function requireAuth(req: Request, res: Response, next: NextFunction): void {
@@ -963,18 +1010,213 @@ function parseDispatchInput(body: Record<string, unknown>): {
   };
 }
 
-// --- Express App ---
+// --- Express App & Real-Time WebSocket Server ---
+interface AuthedWsClient {
+  tokenHash: string;
+  expiresAt: number;
+  isAlive: boolean;
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '5mb' }));
+
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+  const authedClients = new Map<WebSocket, AuthedWsClient>();
+
+  function closeWsByTokenHash(targetHash: string, reason: string): void {
+    for (const [ws, client] of authedClients.entries()) {
+      if (client.tokenHash === targetHash) {
+        authedClients.delete(ws);
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'session:expired', reason }));
+          }
+          ws.close(4401, reason);
+        } catch {
+          // Ignore close errors
+        }
+      }
+    }
+  }
+
+  function closeAllWsExceptTokenHash(keepHash: string | null, reason: string): void {
+    for (const [ws, client] of authedClients.entries()) {
+      if (keepHash && client.tokenHash === keepHash) continue;
+      authedClients.delete(ws);
+      try {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'session:expired', reason }));
+        }
+        ws.close(4401, reason);
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+
+  function updateWsExpiry(tokenHash: string, expiresAt: number): void {
+    for (const client of authedClients.values()) {
+      if (client.tokenHash === tokenHash) {
+        client.expiresAt = expiresAt;
+      }
+    }
+  }
+
+  function pruneExpiredWsClients(): void {
+    const now = Date.now();
+    for (const [ws, client] of authedClients.entries()) {
+      if (client.expiresAt <= now) {
+        authedClients.delete(ws);
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'session:expired', reason: 'session_expired' }));
+          }
+          ws.close(4401, 'session_expired');
+        } catch {
+          // Ignore close errors
+        }
+      }
+    }
+  }
+
+  function broadcastToAuthed(payload: Record<string, unknown>): void {
+    pruneExpiredWsClients();
+    if (authedClients.size === 0) return;
+    const serialized = JSON.stringify(payload);
+    for (const ws of authedClients.keys()) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(serialized);
+      }
+    }
+  }
+
+  function broadcastDispatches(entries: DispatchRecord[]): void {
+    broadcastToAuthed({ type: 'dispatches:sync', entries });
+  }
+
+  function broadcastPresets(presets: AppPresets): void {
+    broadcastToAuthed({ type: 'presets:sync', presets });
+  }
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    try {
+      const reqUrl = new URL(request.url || '/', 'http://localhost');
+      if (reqUrl.pathname !== '/ws') {
+        return;
+      }
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  wss.on('connection', (ws) => {
+    const authTimeout = setTimeout(() => {
+      if (!authedClients.has(ws)) {
+        try {
+          ws.close(4401, 'auth_timeout');
+        } catch {
+          // Ignore close errors
+        }
+      }
+    }, 5000);
+
+    ws.on('pong', () => {
+      const client = authedClients.get(ws);
+      if (client) client.isAlive = true;
+    });
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (!authedClients.has(ws)) {
+        if (msg?.type !== 'auth' || typeof msg.token !== 'string') {
+          return;
+        }
+        const expiresAt = getValidSessionExpiresAt(msg.token.trim());
+        clearTimeout(authTimeout);
+        if (!expiresAt) {
+          try {
+            ws.send(JSON.stringify({ type: 'auth:error', error: '접속 인증이 만료되었거나 유효하지 않습니다.' }));
+            ws.close(4401, 'unauthorized');
+          } catch {
+            // Ignore close errors
+          }
+          return;
+        }
+        const tokenHash = hashToken(msg.token.trim());
+        authedClients.set(ws, { tokenHash, expiresAt, isAlive: true });
+        try {
+          ws.send(JSON.stringify({ type: 'auth:ok', expiresAt }));
+          ws.send(JSON.stringify({ type: 'dispatches:sync', entries: getAllDispatches() }));
+          ws.send(JSON.stringify({ type: 'presets:sync', presets: getPresets() }));
+        } catch {
+          // Ignore send errors
+        }
+        return;
+      }
+
+      if (msg?.type === 'ping') {
+        try {
+          ws.send(JSON.stringify({ type: 'pong' }));
+        } catch {
+          // Ignore send errors
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      clearTimeout(authTimeout);
+      authedClients.delete(ws);
+    });
+
+    ws.on('error', () => {
+      clearTimeout(authTimeout);
+      authedClients.delete(ws);
+    });
+  });
+
+  const wsHeartbeatInterval = setInterval(() => {
+    pruneExpiredWsClients();
+    for (const [ws, client] of authedClients.entries()) {
+      if (!client.isAlive) {
+        authedClients.delete(ws);
+        ws.terminate();
+        continue;
+      }
+      client.isAlive = false;
+      ws.ping();
+    }
+  }, 30_000);
+
+  httpServer.on('close', () => {
+    clearInterval(wsHeartbeatInterval);
+    wss.close();
+  });
 
   // Auth status
   app.get('/api/auth/status', (req: Request, res: Response) => {
     const envManaged = Boolean(getEnvAccessPassword());
     const initialized = envManaged || Boolean(getStoredPasswordHash());
-    const authenticated = initialized && isTokenValid(extractBearerToken(req));
-    res.json({ initialized, envManaged, authenticated });
+    const expiresAt = initialized ? getValidSessionExpiresAt(extractBearerToken(req)) : null;
+    res.json({
+      initialized,
+      envManaged,
+      authenticated: expiresAt !== null,
+      promptAfterMs: SESSION_PROMPT_MS,
+      graceMs: SESSION_GRACE_MS,
+      expiresAt,
+    });
   });
 
   // One-time initial password setup (only when no env password and no DB password exist)
@@ -1006,8 +1248,8 @@ async function startServer() {
       return;
     }
 
-    const token = createSession();
-    res.status(201).json({ token, envManaged: false });
+    const session = createSession();
+    res.status(201).json({ ...session, envManaged: false });
   });
 
   // Login with password
@@ -1033,8 +1275,20 @@ async function startServer() {
     }
 
     clearFailures(clientKey);
-    const token = createSession();
-    res.json({ token, envManaged });
+    const session = createSession();
+    res.json({ ...session, envManaged });
+  });
+
+  // Extend active session (after 15-minute confirmation popup)
+  app.post('/api/auth/extend', requireAuth, (req: Request, res: Response) => {
+    const token = extractBearerToken(req)!;
+    const extended = extendSession(token);
+    if (!extended) {
+      res.status(401).json({ error: '접속 세션이 이미 만료되었습니다. 비밀번호를 다시 입력해 주세요.' });
+      return;
+    }
+    updateWsExpiry(hashToken(token), extended.expiresAt);
+    res.json({ ok: true, ...extended });
   });
 
   // Change user access password (requires valid current session)
@@ -1065,18 +1319,20 @@ async function startServer() {
     const nextHash = hashPassword(newPassword);
     const now = Date.now();
     const currentToken = extractBearerToken(req);
+    const currentHash = currentToken ? hashToken(currentToken) : null;
 
     withTransaction(() => {
       db.prepare(
         "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('access_password_hash', ?, ?)"
       ).run(nextHash, now);
-      if (currentToken) {
-        db.prepare('DELETE FROM sessions WHERE token_hash != ?').run(hashToken(currentToken));
+      if (currentHash) {
+        db.prepare('DELETE FROM sessions WHERE token_hash != ?').run(currentHash);
       } else {
         db.prepare('DELETE FROM sessions').run();
       }
     });
 
+    closeAllWsExceptTokenHash(currentHash, 'password_changed');
     res.json({ ok: true });
   });
 
@@ -1084,7 +1340,9 @@ async function startServer() {
   app.post('/api/auth/logout', (req: Request, res: Response) => {
     const token = extractBearerToken(req);
     if (token) {
-      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+      const tokenHash = hashToken(token);
+      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      closeWsByTokenHash(tokenHash, 'logged_out');
     }
     res.json({ ok: true });
   });
@@ -1155,6 +1413,7 @@ async function startServer() {
       return syncRenumberedDispatchesInTx();
     });
 
+    broadcastDispatches(entries);
     res.status(201).json({ entries, createdId: id });
   });
 
@@ -1232,6 +1491,7 @@ async function startServer() {
       return;
     }
 
+    broadcastDispatches(entries);
     res.json({ entries });
   });
 
@@ -1272,6 +1532,7 @@ async function startServer() {
       return;
     }
 
+    broadcastDispatches(entries);
     res.json({ entries });
   });
 
@@ -1298,6 +1559,7 @@ async function startServer() {
       return;
     }
 
+    broadcastDispatches(entries);
     res.json({ entries });
   });
 
@@ -1333,6 +1595,7 @@ async function startServer() {
       return;
     }
 
+    broadcastDispatches(entries);
     res.json({ entries });
   });
 
@@ -1349,6 +1612,7 @@ async function startServer() {
       return;
     }
 
+    broadcastDispatches(result);
     res.json({ entries: result });
   });
 
@@ -1403,6 +1667,7 @@ async function startServer() {
       return getAllDispatches();
     });
 
+    broadcastDispatches(entries);
     res.json({ entries });
   });
 
@@ -1494,7 +1759,253 @@ async function startServer() {
       return next;
     });
 
+    broadcastPresets(updated);
     res.json(updated);
+  });
+
+  // --- Protected JSON Backup & Restore Endpoints (for redeploy persistence) ---
+  app.get('/api/backup', requireAuth, (_req: Request, res: Response) => {
+    res.json({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      dispatches: getAllDispatches(),
+      presets: getPresets(),
+    });
+  });
+
+  app.post('/api/backup/restore', requireAuth, (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawDispatches = body.dispatches;
+    if (!Array.isArray(rawDispatches)) {
+      res.status(400).json({ error: '백업 파일에 배차 내역(dispatches) 배열이 없습니다.' });
+      return;
+    }
+    if (rawDispatches.length > 5000) {
+      res.status(400).json({ error: '한 번에 복원할 수 있는 최대 건수(5,000건)를 초과했습니다.' });
+      return;
+    }
+
+    const mode = body.mode === 'merge' ? 'merge' : 'replace';
+    const parsedRecords: Array<{ id: string; data: Omit<DispatchRecord, 'id' | 'no'> }> = [];
+    const seenIds = new Set<string>();
+
+    for (let i = 0; i < rawDispatches.length; i += 1) {
+      const item = rawDispatches[i];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        res.status(400).json({ error: `${i + 1}번째 배차 항목 형식이 올바르지 않습니다.` });
+        return;
+      }
+      const itemObj = item as Record<string, unknown>;
+      const parsed = parseDispatchInput(itemObj);
+      if (!parsed.ok) {
+        res.status(400).json({ error: `${i + 1}번째 배차 항목 오류: ${parsed.error}` });
+        return;
+      }
+
+      const rawId = typeof itemObj.id === 'string' ? itemObj.id.trim() : '';
+      let recordId =
+        /^[a-zA-Z0-9_-]{1,100}$/.test(rawId) && !seenIds.has(rawId)
+          ? rawId
+          : `disp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}-${i}`;
+      while (seenIds.has(recordId)) {
+        recordId = `disp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}-${i}`;
+      }
+      seenIds.add(recordId);
+      parsedRecords.push({ id: recordId, data: parsed.data });
+    }
+
+    const rawPresets =
+      body.presets && typeof body.presets === 'object' && !Array.isArray(body.presets)
+        ? (body.presets as Record<string, unknown>)
+        : null;
+
+    const now = Date.now();
+    const { entries, updatedPresets } = withTransaction(() => {
+      if (mode === 'replace') {
+        db.prepare('DELETE FROM dispatches').run();
+      }
+
+      const maxOrderRow = db
+        .prepare('SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM dispatches')
+        .get() as { max_order: number };
+      let nextSort = maxOrderRow.max_order + 1;
+
+      const upsertDispatchStmt = db.prepare(`
+        INSERT INTO dispatches (
+          id, no, dispatch_status, request_date, loading_date, loading_time, unloading_date, unloading_time,
+          requester, contact, item_category, item_name, plt_count, jig_spec, jig_qty,
+          total_weight_kg, origin, origin_address, origin_manager, origin_phone, waypoints, waypoints_address,
+          waypoints_phone, waypoints_manager, destination, destination_address, destination_phone,
+          destination_manager, requested_tonnage, requested_body_type, vehicle_count,
+          confirmed_tonnage, loading_method, is_urgent_exception, urgent_approver, notes,
+          sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          dispatch_status = excluded.dispatch_status,
+          request_date = excluded.request_date,
+          loading_date = excluded.loading_date,
+          loading_time = excluded.loading_time,
+          unloading_date = excluded.unloading_date,
+          unloading_time = excluded.unloading_time,
+          requester = excluded.requester,
+          contact = excluded.contact,
+          item_category = excluded.item_category,
+          item_name = excluded.item_name,
+          plt_count = excluded.plt_count,
+          jig_spec = excluded.jig_spec,
+          jig_qty = excluded.jig_qty,
+          total_weight_kg = excluded.total_weight_kg,
+          origin = excluded.origin,
+          origin_address = excluded.origin_address,
+          origin_manager = excluded.origin_manager,
+          origin_phone = excluded.origin_phone,
+          waypoints = excluded.waypoints,
+          waypoints_address = excluded.waypoints_address,
+          waypoints_phone = excluded.waypoints_phone,
+          waypoints_manager = excluded.waypoints_manager,
+          destination = excluded.destination,
+          destination_address = excluded.destination_address,
+          destination_phone = excluded.destination_phone,
+          destination_manager = excluded.destination_manager,
+          requested_tonnage = excluded.requested_tonnage,
+          requested_body_type = excluded.requested_body_type,
+          vehicle_count = excluded.vehicle_count,
+          confirmed_tonnage = excluded.confirmed_tonnage,
+          loading_method = excluded.loading_method,
+          is_urgent_exception = excluded.is_urgent_exception,
+          urgent_approver = excluded.urgent_approver,
+          notes = excluded.notes,
+          updated_at = excluded.updated_at
+      `);
+
+      parsedRecords.forEach(({ id, data: d }, idx) => {
+        upsertDispatchStmt.run(
+          id,
+          idx + 1,
+          d.dispatchStatus,
+          d.requestDate,
+          d.loadingDate,
+          d.loadingTime,
+          d.unloadingDate,
+          d.unloadingTime,
+          d.requester,
+          d.contact,
+          d.itemCategory,
+          d.itemName,
+          d.pltCount,
+          d.jigSpec,
+          d.jigQty,
+          d.totalWeightKg,
+          d.origin,
+          d.originAddress,
+          d.originManager,
+          d.originPhone,
+          d.waypoints,
+          d.waypointsAddress,
+          d.waypointsPhone,
+          d.waypointsManager,
+          d.destination,
+          d.destinationAddress,
+          d.destinationPhone,
+          d.destinationManager,
+          d.requestedTonnage,
+          d.requestedBodyType,
+          d.vehicleCount,
+          d.confirmedTonnage,
+          d.loadingMethod,
+          d.isUrgentException ? 1 : 0,
+          d.urgentApprover,
+          d.notes,
+          nextSort,
+          now,
+          now
+        );
+        nextSort += 1;
+      });
+
+      const upsertSetting = db.prepare(
+        'INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)'
+      );
+      upsertSetting.run('seeded_dispatches', '1', now);
+
+      if (rawPresets) {
+        const currentPresets = getPresets();
+        const sharedPeopleInput = Array.isArray(rawPresets.requesters)
+          ? rawPresets.requesters
+          : Array.isArray(rawPresets.originManagers)
+            ? rawPresets.originManagers
+            : Array.isArray(rawPresets.waypointManagers)
+              ? rawPresets.waypointManagers
+              : Array.isArray(rawPresets.destinationManagers)
+                ? rawPresets.destinationManagers
+                : undefined;
+
+        if (sharedPeopleInput !== undefined) {
+          const nextPeople = sanitizePresetList(sharedPeopleInput, currentPresets.requesters);
+          const serializedPeople = JSON.stringify(nextPeople);
+          upsertSetting.run('requester_presets', serializedPeople, now);
+          upsertSetting.run('origin_manager_presets', serializedPeople, now);
+          upsertSetting.run('waypoint_manager_presets', serializedPeople, now);
+          upsertSetting.run('destination_manager_presets', serializedPeople, now);
+        }
+        if (Array.isArray(rawPresets.locations)) {
+          upsertSetting.run(
+            'location_presets',
+            JSON.stringify(sanitizePresetList(rawPresets.locations, currentPresets.locations)),
+            now
+          );
+        }
+        if (Array.isArray(rawPresets.categories)) {
+          upsertSetting.run(
+            'category_presets',
+            JSON.stringify(sanitizePresetList(rawPresets.categories, currentPresets.categories)),
+            now
+          );
+        }
+        if (Array.isArray(rawPresets.tonnages)) {
+          upsertSetting.run(
+            'tonnage_presets',
+            JSON.stringify(sanitizePresetList(rawPresets.tonnages, currentPresets.tonnages)),
+            now
+          );
+        }
+        if (Array.isArray(rawPresets.bodyTypes)) {
+          upsertSetting.run(
+            'body_type_presets',
+            JSON.stringify(sanitizePresetList(rawPresets.bodyTypes, currentPresets.bodyTypes)),
+            now
+          );
+        }
+        if (typeof rawPresets.notesLabel === 'string') {
+          upsertSetting.run(
+            'notes_label',
+            readStr(rawPresets.notesLabel, DEFAULT_NOTES_LABEL, 80) || DEFAULT_NOTES_LABEL,
+            now
+          );
+        }
+        if (typeof rawPresets.itemNameLabel === 'string') {
+          upsertSetting.run(
+            'item_name_label',
+            readStr(rawPresets.itemNameLabel, DEFAULT_ITEM_NAME_LABEL, 80) || DEFAULT_ITEM_NAME_LABEL,
+            now
+          );
+        }
+      }
+
+      return {
+        entries: syncRenumberedDispatchesInTx(),
+        updatedPresets: getPresets(),
+      };
+    });
+
+    broadcastDispatches(entries);
+    broadcastPresets(updatedPresets);
+    res.json({
+      ok: true,
+      count: parsedRecords.length,
+      entries,
+      presets: updatedPresets,
+    });
   });
 
   // Unknown /api routes return JSON 404
@@ -1519,7 +2030,7 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
   });
 }

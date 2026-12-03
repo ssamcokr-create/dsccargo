@@ -65,7 +65,7 @@ interface DispatchRequestModalProps {
   itemNameLabel: string;
   onUpdatePresets: (patch: PresetPatchPayload) => Promise<void>;
   onClose: () => void;
-  onSave: (data: Omit<DispatchEntry, 'id' | 'no'>, existingId?: string) => void;
+  onSave: (data: Omit<DispatchEntry, 'id' | 'no'>, existingId?: string) => Promise<boolean>;
 }
 
 const LOADING_METHOD_PRESETS: LoadingMethod[] = ['지게차', '호이스트', '크레인', '수작업'];
@@ -256,9 +256,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   const [notesLabelDraft, setNotesLabelDraft] = useState(effectiveNotesLabel);
   const [isEditingItemNameLabel, setIsEditingItemNameLabel] = useState(false);
   const [itemNameLabelDraft, setItemNameLabelDraft] = useState(effectiveItemNameLabel);
+  const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
+    setIsSaving(false);
     setActiveTab('form');
     setParseFeedback(null);
     setCopiedKakao(false);
@@ -1043,53 +1045,61 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     setIsEditingItemNameLabel(false);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     const finalNotes =
       isUrgentException && urgentApprover
         ? `[긴급예외 승인: ${urgentApprover}] ${notes}`.trim()
         : notes.trim();
 
-    onSave(
-      {
-        dispatchStatus: editingEntry?.dispatchStatus || '',
-        requestDate,
-        loadingDate,
-        loadingTime,
-        unloadingDate,
-        unloadingTime,
-        requester: requester.trim() || '미지정',
-        contact: '',
-        itemCategory: itemCategory.trim() || '기타',
-        itemName: itemName.trim() || '품목 미입력',
-        pltCount: Math.max(0, Number(pltCount) || 0),
-        jigSpec: jigSpecString,
-        jigQty: hasJig ? Math.max(1, Number(jigQty) || 1) : 0,
-        totalWeightKg: Math.max(0, Number(totalWeightKg) || 0),
-        origin: origin.trim() || '-',
-        originAddress: originAddress.trim(),
-        originManager: originManager.trim(),
-        originPhone: originPhone.trim(),
-        waypoints: waypoints.trim() || '-',
-        waypointsAddress,
-        waypointsPhone,
-        waypointsManager,
-        destination: destination.trim() || '-',
-        destinationAddress: destinationAddress.trim(),
-        destinationPhone: destinationPhone.trim(),
-        destinationManager: destinationManager.trim(),
-        requestedTonnage: requestedTonnage.trim() || '1톤',
-        requestedBodyType: requestedBodyType.trim() || '카고',
-        vehicleCount: Math.max(1, Number(vehicleCount) || 1),
-        confirmedTonnage: confirmedTonnage.trim() || '검증대기',
-        loadingMethod: loadingMethod.trim() || '지게차',
-        isUrgentException,
-        urgentApprover: urgentApprover.trim(),
-        notes: finalNotes,
-      },
-      editingEntry?.id
-    );
-    onClose();
+    setIsSaving(true);
+    try {
+      const ok = await onSave(
+        {
+          dispatchStatus: editingEntry?.dispatchStatus || '',
+          requestDate,
+          loadingDate,
+          loadingTime,
+          unloadingDate,
+          unloadingTime,
+          requester: requester.trim() || '미지정',
+          contact: '',
+          itemCategory: itemCategory.trim() || '기타',
+          itemName: itemName.trim() || '품목 미입력',
+          pltCount: Math.max(0, Number(pltCount) || 0),
+          jigSpec: jigSpecString,
+          jigQty: hasJig ? Math.max(1, Number(jigQty) || 1) : 0,
+          totalWeightKg: Math.max(0, Number(totalWeightKg) || 0),
+          origin: origin.trim() || '-',
+          originAddress: originAddress.trim(),
+          originManager: originManager.trim(),
+          originPhone: originPhone.trim(),
+          waypoints: waypoints.trim() || '-',
+          waypointsAddress,
+          waypointsPhone,
+          waypointsManager,
+          destination: destination.trim() || '-',
+          destinationAddress: destinationAddress.trim(),
+          destinationPhone: destinationPhone.trim(),
+          destinationManager: destinationManager.trim(),
+          requestedTonnage: requestedTonnage.trim() || '1톤',
+          requestedBodyType: requestedBodyType.trim() || '카고',
+          vehicleCount: Math.max(1, Number(vehicleCount) || 1),
+          confirmedTonnage: confirmedTonnage.trim() || '검증대기',
+          loadingMethod: loadingMethod.trim() || '지게차',
+          isUrgentException,
+          urgentApprover: urgentApprover.trim(),
+          notes: finalNotes,
+        },
+        editingEntry?.id
+      );
+      if (ok) {
+        onClose();
+      }
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -3286,9 +3296,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 text-xs font-semibold rounded-md bg-blue-900 text-white hover:bg-blue-800 transition-colors"
+                disabled={isSaving}
+                className="px-5 py-2 text-xs font-semibold rounded-md bg-blue-900 text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
               >
-                {editingEntry ? '수정 내역 저장' : '배차 관리대장에 등록'}
+                {isSaving
+                  ? '저장 중...'
+                  : editingEntry
+                    ? '수정 내역 저장'
+                    : '배차 관리대장에 등록'}
               </button>
             </div>
           </form>
