@@ -72,16 +72,21 @@ interface DispatchRequestModalProps {
 const LOADING_METHOD_PRESETS: LoadingMethod[] = ['지게차', '호이스트', '크레인', '수작업'];
 
 const HOURLY_TIME_OPTIONS: Array<{ value: string; label: string }> = Array.from(
-  { length: 24 },
-  (_, hour) => {
-    const period = hour < 12 ? '오전' : '오후';
-    const hour12 = hour === 0 ? 0 : hour <= 12 ? hour : hour - 12;
-    const value = `${period} ${String(hour12).padStart(2, '0')}시`;
-    const label = `${value} (${String(hour).padStart(2, '0')}:00)`;
+  { length: 19 },
+  (_, idx) => {
+    const hour = idx + 6;
+    const value = `${String(hour).padStart(2, '0')}시`;
+    const label = `${String(hour).padStart(2, '0')}:00`;
     return { value, label };
   }
 );
 const HOURLY_TIME_VALUES = HOURLY_TIME_OPTIONS.map((o) => o.value);
+
+const LOADING_TIME_OPTIONS = [
+  { value: '지금즉시배차', label: '지금즉시배차' },
+  ...HOURLY_TIME_OPTIONS,
+];
+const LOADING_TIME_VALUES = LOADING_TIME_OPTIONS.map((o) => o.value);
 
 const getTodayIso = () => new Date().toISOString().slice(0, 10);
 const getTomorrowIso = () => {
@@ -271,15 +276,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     setItemNameLabelDraft(effectiveItemNameLabel);
 
     if (editingEntry) {
-      const initLoadTime = editingEntry.loadingTime || '오전 09시';
-      const initUnloadTime = editingEntry.unloadingTime || '오후 02시';
-      setRequestDate(editingEntry.requestDate);
+      const initLoadTime = editingEntry.loadingTime || '09시';
+      const initUnloadTime = editingEntry.unloadingTime !== undefined ? editingEntry.unloadingTime : '14시';
       setLoadingDate(editingEntry.loadingDate);
       setLoadingTime(initLoadTime);
       setIsCustomLoadingTime(!HOURLY_TIME_VALUES.includes(initLoadTime));
       setUnloadingDate(editingEntry.unloadingDate || editingEntry.loadingDate);
       setUnloadingTime(initUnloadTime);
-      setIsCustomUnloadingTime(!HOURLY_TIME_VALUES.includes(initUnloadTime));
+      setIsCustomUnloadingTime(initUnloadTime !== '선택없음' && !HOURLY_TIME_VALUES.includes(initUnloadTime));
       setRequester(editingEntry.requester);
       setIsCustomRequester(
         Boolean(editingEntry.requester) && !effectiveRequesters.includes(editingEntry.requester)
@@ -358,12 +362,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       const defaultCat = effectiveCategories[0] || '부품';
       const defaultTon = effectiveTonnages[0] || '1톤';
       const defaultBody = effectiveBodyTypes[0] || '카고';
-      setRequestDate(getTodayIso());
       setLoadingDate(getTomorrowIso());
-      setLoadingTime('오전 09시');
+      setLoadingTime('09시');
       setIsCustomLoadingTime(false);
       setUnloadingDate(getTomorrowIso());
-      setUnloadingTime('오후 02시');
+      setUnloadingTime('선택없음');
       setIsCustomUnloadingTime(false);
       setRequester(effectiveRequesters[0] || '');
       setIsCustomRequester(false);
@@ -1149,19 +1152,10 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
               <div className="lg:col-span-7 space-y-5">
                 {/* Section 1: Schedule & Requester */}
                 <div className="space-y-3">
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">요청일</label>
-                      <input
-                        type="date"
-                        required
-                        value={requestDate}
-                        onChange={(e) => setRequestDate(e.target.value)}
-                        className="w-full h-9 px-2.5 text-xs font-mono-tabular rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">상차예정일 *</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">상차일 *</label>
                       <input
                         type="date"
                         required
@@ -1171,14 +1165,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">희망 상차시간</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">상차시간</label>
                       <select
                         value={isCustomLoadingTime ? '__CUSTOM__' : loadingTime}
                         onChange={(e) => {
                           const val = e.target.value;
                           if (val === '__CUSTOM__') {
                             setIsCustomLoadingTime(true);
-                            if (HOURLY_TIME_VALUES.includes(loadingTime)) {
+                            if (LOADING_TIME_VALUES.includes(loadingTime)) {
                               setLoadingTime('');
                             }
                           } else {
@@ -1188,7 +1182,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                         }}
                         className="w-full h-9 px-2 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
                       >
-                        {HOURLY_TIME_OPTIONS.map((opt) => (
+                        {LOADING_TIME_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
                           </option>
@@ -1206,14 +1200,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                       )}
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">희망 하차시간</label>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">하차시간</label>
                       <select
                         value={isCustomUnloadingTime ? '__CUSTOM__' : unloadingTime}
                         onChange={(e) => {
                           const val = e.target.value;
                           if (val === '__CUSTOM__') {
                             setIsCustomUnloadingTime(true);
-                            if (HOURLY_TIME_VALUES.includes(unloadingTime)) {
+                            if (unloadingTime !== '선택없음' && HOURLY_TIME_VALUES.includes(unloadingTime)) {
                               setUnloadingTime('');
                             }
                           } else {
@@ -1223,6 +1217,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                         }}
                         className="w-full h-9 px-2 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
                       >
+                        <option value="선택없음">선택없음</option>
                         {HOURLY_TIME_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
@@ -1235,7 +1230,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                           type="text"
                           value={unloadingTime}
                           onChange={(e) => setUnloadingTime(e.target.value)}
-                          placeholder="예: 오후 02시 30분, 도착협의"
+                          placeholder="예: 14시 30분, 도착협의"
                           className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
                         />
                       )}
@@ -2012,53 +2007,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                 {/* Section 3: Cargo Details (Total Weight Removed) */}
                 <div className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                    <div className="sm:col-span-4">
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <label className="block text-xs font-medium text-slate-700">품목구분</label>
-                        <button
-                          type="button"
-                          onClick={() => setShowCategoryManager((v) => !v)}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
-                        >
-                          <Settings2 className="w-3 h-3" />
-                          {showCategoryManager ? '닫기' : '관리'}
-                        </button>
-                      </div>
-                      <select
-                        value={isCustomCategory ? '__CUSTOM__' : itemCategory}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val === '__CUSTOM__') {
-                            setIsCustomCategory(true);
-                            if (effectiveCategories.includes(itemCategory)) {
-                              setItemCategory('');
-                            }
-                          } else {
-                            setIsCustomCategory(false);
-                            setItemCategory(val);
-                          }
-                        }}
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                      >
-                        {effectiveCategories.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat}
-                          </option>
-                        ))}
-                        <option value="__CUSTOM__">직접입력</option>
-                      </select>
-                      {isCustomCategory && (
-                        <input
-                          type="text"
-                          required
-                          value={itemCategory}
-                          onChange={(e) => setItemCategory(e.target.value)}
-                          placeholder="예: 시작품, 금형, 반품"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                        />
-                      )}
-                    </div>
-                    <div className="sm:col-span-8">
+                    <div className="sm:col-span-12">
                       <div className="flex items-center justify-between gap-2 mb-1">
                         {isEditingItemNameLabel ? (
                           <div className="flex items-center gap-1.5 flex-1">
@@ -2229,7 +2178,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
 
                 {/* Section 5: Tonnage, Vehicle Count & Body Type Selection */}
                 <div className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <div className="flex items-center justify-between gap-1 mb-1">
                         <label className="block text-xs font-medium text-slate-700">요청 톤수</label>
@@ -2330,44 +2279,6 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                           value={requestedBodyType}
                           onChange={(e) => setRequestedBodyType(e.target.value)}
                           placeholder="예: 탑차, 리프트, 무진동, 호루"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                        />
-                      )}
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        확정 톤수 (배차담당)
-                      </label>
-                      <select
-                        value={isCustomConfirmedTonnage ? '__CUSTOM__' : confirmedTonnage}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val === '__CUSTOM__') {
-                            setIsCustomConfirmedTonnage(true);
-                            if (confirmedTonnage === '검증대기' || effectiveTonnages.includes(confirmedTonnage)) {
-                              setConfirmedTonnage('');
-                            }
-                          } else {
-                            setIsCustomConfirmedTonnage(false);
-                            setConfirmedTonnage(val);
-                          }
-                        }}
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                      >
-                        <option value="검증대기">검증대기</option>
-                        {effectiveTonnages.map((t) => (
-                          <option key={t} value={t}>
-                            {t === '5톤' ? '5톤 (표준)' : t}
-                          </option>
-                        ))}
-                        <option value="__CUSTOM__">직접입력</option>
-                      </select>
-                      {isCustomConfirmedTonnage && (
-                        <input
-                          type="text"
-                          value={confirmedTonnage}
-                          onChange={(e) => setConfirmedTonnage(e.target.value)}
-                          placeholder="예: 3.5톤 윙 / 합차(NO.1)"
                           className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
                         />
                       )}
