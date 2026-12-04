@@ -19,6 +19,7 @@ import {
   DEFAULT_ITEM_NAME_LABEL,
   DEFAULT_NOTES_LABEL,
   DEFAULT_REQUESTERS,
+  DEFAULT_SITE_MANAGERS,
   KNOWN_LOCATIONS,
   TONNAGE_ORDER,
 } from './data/standards';
@@ -28,6 +29,7 @@ import {
   detectRouteOverlaps,
   exportDispatchesToCsv,
   renumberDispatchesByMonth,
+  resolveTonnageClass,
 } from './utils/dispatchEngine';
 
 type ActiveView = 'ledger' | 'standards' | 'kakao_batch';
@@ -79,9 +81,9 @@ export default function App() {
 
   const [entries, setEntries] = useState<DispatchEntry[]>([]);
   const [requesterPresets, setRequesterPresets] = useState<string[]>(DEFAULT_REQUESTERS);
-  const [originManagerPresets, setOriginManagerPresets] = useState<string[]>(DEFAULT_REQUESTERS);
-  const [waypointManagerPresets, setWaypointManagerPresets] = useState<string[]>(DEFAULT_REQUESTERS);
-  const [destinationManagerPresets, setDestinationManagerPresets] = useState<string[]>(DEFAULT_REQUESTERS);
+  const [originManagerPresets, setOriginManagerPresets] = useState<string[]>(DEFAULT_SITE_MANAGERS);
+  const [waypointManagerPresets, setWaypointManagerPresets] = useState<string[]>(DEFAULT_SITE_MANAGERS);
+  const [destinationManagerPresets, setDestinationManagerPresets] = useState<string[]>(DEFAULT_SITE_MANAGERS);
   const [locationPresets, setLocationPresets] = useState<string[]>(KNOWN_LOCATIONS);
   const [categoryPresets, setCategoryPresets] = useState<string[]>(DEFAULT_CATEGORIES);
   const [tonnagePresets, setTonnagePresets] = useState<string[]>(TONNAGE_ORDER);
@@ -176,11 +178,19 @@ export default function App() {
 
   const applyPresetsData = useCallback((presetsData: Record<string, unknown>) => {
     if (Array.isArray(presetsData.requesters)) {
-      const reqList = presetsData.requesters as string[];
-      setRequesterPresets(reqList);
-      setOriginManagerPresets(reqList);
-      setWaypointManagerPresets(reqList);
-      setDestinationManagerPresets(reqList);
+      setRequesterPresets(presetsData.requesters as string[]);
+    }
+    const siteManagerList = Array.isArray(presetsData.originManagers)
+      ? (presetsData.originManagers as string[])
+      : Array.isArray(presetsData.waypointManagers)
+        ? (presetsData.waypointManagers as string[])
+        : Array.isArray(presetsData.destinationManagers)
+          ? (presetsData.destinationManagers as string[])
+          : null;
+    if (siteManagerList) {
+      setOriginManagerPresets(siteManagerList);
+      setWaypointManagerPresets(siteManagerList);
+      setDestinationManagerPresets(siteManagerList);
     }
     if (Array.isArray(presetsData.locations)) {
       setLocationPresets(presetsData.locations as string[]);
@@ -494,7 +504,8 @@ export default function App() {
         entry.itemName,
         entry.jigQty ?? 1
       );
-      const reqIdx = TONNAGE_ORDER.indexOf(entry.requestedTonnage as (typeof TONNAGE_ORDER)[number]);
+      const resolvedReq = resolveTonnageClass(entry.requestedTonnage);
+      const reqIdx = resolvedReq ? TONNAGE_ORDER.indexOf(resolvedReq) : -1;
       const recIdx = TONNAGE_ORDER.indexOf(rec.recommendedTonnage);
 
       if (entry.confirmedTonnage.startsWith('합차')) {
@@ -903,14 +914,16 @@ export default function App() {
         )}
 
         {/* 4-Column Operational KPI Strip */}
-        <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
-          <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4">
-            <div className="text-[11px] sm:text-xs font-medium text-slate-500">총 배차 관리 건수</div>
-            <div className="mt-1 sm:mt-1.5 flex flex-wrap items-baseline justify-between gap-1">
-              <span className="text-xl sm:text-2xl font-bold text-slate-900 tabular-nums">
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-3">
+          <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
+              총 배차 관리 건수
+            </span>
+            <div className="flex items-baseline gap-1.5 ml-auto">
+              <span className="text-base sm:text-lg font-bold text-slate-900 tabular-nums leading-tight">
                 {summary.total}건
               </span>
-              <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums">
+              <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
                 {loadingEntries
                   ? 'SQLite 불러오는 중...'
                   : summary.pendingCount > 0
@@ -920,24 +933,28 @@ export default function App() {
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4">
-            <div className="text-[11px] sm:text-xs font-medium text-slate-500">적정 톤수 하향 절감</div>
-            <div className="mt-1 sm:mt-1.5 flex flex-wrap items-baseline justify-between gap-1">
-              <span className="text-xl sm:text-2xl font-bold text-blue-900 tabular-nums">
+          <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
+              적정 톤수 하향 절감
+            </span>
+            <div className="flex items-baseline gap-1.5 ml-auto">
+              <span className="text-base sm:text-lg font-bold text-blue-900 tabular-nums leading-tight">
                 {summary.downsizedCount}건
               </span>
-              <span className="text-[11px] sm:text-xs text-slate-500">표준 적재 검증</span>
+              <span className="text-[11px] text-slate-500 whitespace-nowrap">표준 적재 검증</span>
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4">
-            <div className="text-[11px] sm:text-xs font-medium text-slate-500">±1일 동일 노선 합차</div>
-            <div className="mt-1 sm:mt-1.5 flex flex-wrap items-baseline justify-between gap-1">
-              <span className="text-xl sm:text-2xl font-bold text-emerald-700 tabular-nums">
+          <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
+              ±1일 동일 노선 합차
+            </span>
+            <div className="flex items-baseline gap-1.5 ml-auto">
+              <span className="text-base sm:text-lg font-bold text-emerald-700 tabular-nums leading-tight">
                 합차 {summary.consolidatedCount}건
               </span>
               <span
-                className={`text-[11px] sm:text-xs font-medium tabular-nums ${
+                className={`text-[11px] font-medium tabular-nums whitespace-nowrap ${
                   summary.overlapWarningCount > 0 ? 'text-amber-700' : 'text-slate-500'
                 }`}
               >
@@ -948,11 +965,15 @@ export default function App() {
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4">
-            <div className="text-[11px] sm:text-xs font-medium text-slate-500">일일 배차 SOP 구간</div>
-            <div className="mt-1 sm:mt-1.5 flex flex-col sm:flex-row sm:items-baseline justify-between gap-0.5 sm:gap-2">
-              <span className="text-sm sm:text-base font-bold text-slate-900 truncate">{sopPhase.stage}</span>
-              <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums whitespace-nowrap">
+          <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
+              일일 배차 SOP 구간
+            </span>
+            <div className="flex items-baseline gap-1.5 ml-auto min-w-0">
+              <span className="text-xs sm:text-[13px] font-bold text-slate-900 truncate leading-tight">
+                {sopPhase.stage}
+              </span>
+              <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
                 {sopPhase.timeInfo}
               </span>
             </div>

@@ -17,6 +17,7 @@ import {
   DEFAULT_ITEM_NAME_LABEL,
   DEFAULT_NOTES_LABEL,
   DEFAULT_REQUESTERS,
+  DEFAULT_SITE_MANAGERS,
   KAKAO_BLANK_TEMPLATE,
   KNOWN_LOCATIONS,
   TONNAGE_ORDER,
@@ -29,9 +30,9 @@ import {
 } from '../types/dispatch';
 import {
   detectRouteOverlaps,
-  formatShortTonnage,
   generateKakaoRequestText,
   parseKakaoRequestText,
+  resolveTonnageClass,
   validateDispatchRequest,
 } from '../utils/dispatchEngine';
 import { CargoBedVisualizer } from './CargoBedVisualizer';
@@ -90,41 +91,42 @@ const getTomorrowIso = () => {
 };
 
 interface WaypointItem {
-  value: string;
-  isCustom: boolean;
-  address: string;
-  phone: string;
   manager: string;
   isCustomManager: boolean;
+  value: string;
+  isCustom: boolean;
 }
 
 const parseWaypointsList = (
-  raw: string,
+  rawLocations: string,
+  rawManagers: string,
+  rawPhones: string,
   knownLocations: string[],
-  knownManagers: string[],
-  rawAddress = '',
-  rawPhone = '',
-  rawManager = ''
+  knownManagers: string[]
 ): WaypointItem[] => {
-  if (!raw || raw.trim() === '-' || /^(없음|생략)$/i.test(raw.trim())) {
+  const locParts =
+    !rawLocations || rawLocations.trim() === '-' || /^(없음|생략)$/i.test(rawLocations.trim())
+      ? []
+      : rawLocations
+          .split(',')
+          .map((part) => part.trim())
+          .filter((part) => part && part !== '-');
+  const mgrParts = rawManagers ? rawManagers.split(',').map((part) => part.trim()) : [];
+  const phoneParts = rawPhones ? rawPhones.split(',').map((part) => part.trim()) : [];
+  const count = Math.max(locParts.length, mgrParts.filter(Boolean).length);
+  if (count === 0) {
     return [];
   }
-  const parts = raw
-    .split(',')
-    .map((part) => part.trim())
-    .filter((part) => part && part !== '-');
-  const addrParts = rawAddress ? rawAddress.split(' | ') : [];
-  const phoneParts = rawPhone ? rawPhone.split(' | ') : [];
-  const mgrParts = rawManager ? rawManager.split(' | ') : [];
-  return parts.map((part, idx) => {
-    const mgr = (mgrParts[idx] || '').trim();
+  return Array.from({ length: count }, (_, idx) => {
+    const locVal = locParts[idx] || '';
+    const mgrBase = mgrParts[idx] || '';
+    const phoneBase = phoneParts[idx] || '';
+    const mgrVal = mgrBase && phoneBase ? `${mgrBase} / ${phoneBase}` : mgrBase || phoneBase;
     return {
-      value: part,
-      isCustom: !knownLocations.includes(part),
-      address: (addrParts[idx] || '').trim(),
-      phone: (phoneParts[idx] || '').trim(),
-      manager: mgr,
-      isCustomManager: Boolean(mgr) && !knownManagers.includes(mgr),
+      manager: mgrVal,
+      isCustomManager: Boolean(mgrVal) && !knownManagers.includes(mgrVal),
+      value: locVal,
+      isCustom: Boolean(locVal) && !knownLocations.includes(locVal),
     };
   });
 };
@@ -135,8 +137,6 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   existingEntries,
   requesterPresets,
   originManagerPresets,
-  waypointManagerPresets,
-  destinationManagerPresets,
   locationPresets,
   categoryPresets,
   tonnagePresets,
@@ -148,9 +148,8 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   onSave,
 }) => {
   const effectiveRequesters = requesterPresets.length > 0 ? requesterPresets : DEFAULT_REQUESTERS;
-  const effectiveOriginManagers = effectiveRequesters;
-  const effectiveWaypointManagers = effectiveRequesters;
-  const effectiveDestManagers = effectiveRequesters;
+  const effectiveSiteManagers =
+    originManagerPresets.length > 0 ? originManagerPresets : DEFAULT_SITE_MANAGERS;
   const effectiveLocations = locationPresets.length > 0 ? locationPresets : KNOWN_LOCATIONS;
   const effectiveCategories = categoryPresets.length > 0 ? categoryPresets : DEFAULT_CATEGORIES;
   const effectiveTonnages = tonnagePresets.length > 0 ? tonnagePresets : TONNAGE_ORDER;
@@ -182,29 +181,24 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   const [jigHeight, setJigHeight] = useState<number>(1500);
   const [jigQty, setJigQty] = useState<number>(1);
   const [totalWeightKg, setTotalWeightKg] = useState<number>(0);
-  const [origin, setOrigin] = useState('다올이엔지');
-  const [originAddress, setOriginAddress] = useState('');
-  const [originPhone, setOriginPhone] = useState('');
+  const [origin, setOrigin] = useState(KNOWN_LOCATIONS[0] || '');
+  const [isCustomOrigin, setIsCustomOrigin] = useState<boolean>(false);
   const [originManager, setOriginManager] = useState('');
   const [isCustomOriginManager, setIsCustomOriginManager] = useState<boolean>(false);
-  const [isCustomOrigin, setIsCustomOrigin] = useState<boolean>(false);
   const [waypointItems, setWaypointItems] = useState<WaypointItem[]>([]);
-  const [emptyWaypointAddress, setEmptyWaypointAddress] = useState('');
-  const [emptyWaypointPhone, setEmptyWaypointPhone] = useState('');
-  const [emptyWaypointManager, setEmptyWaypointManager] = useState('');
-  const [isCustomEmptyWaypointManager, setIsCustomEmptyWaypointManager] = useState<boolean>(false);
-  const [destination, setDestination] = useState('NKS');
-  const [destinationAddress, setDestinationAddress] = useState('');
-  const [destinationPhone, setDestinationPhone] = useState('');
-  const [destinationManager, setDestinationManager] = useState('');
-  const [isCustomDestManager, setIsCustomDestManager] = useState<boolean>(false);
+  const [destination, setDestination] = useState(
+    KNOWN_LOCATIONS.find((loc) => loc.startsWith('NKS')) || KNOWN_LOCATIONS[1] || KNOWN_LOCATIONS[0] || ''
+  );
   const [isCustomDestination, setIsCustomDestination] = useState<boolean>(false);
+  const [destinationManager, setDestinationManager] = useState('');
+  const [isCustomDestinationManager, setIsCustomDestinationManager] = useState<boolean>(false);
   const [requestedTonnage, setRequestedTonnage] = useState<string>('1톤');
   const [isCustomTonnage, setIsCustomTonnage] = useState<boolean>(false);
   const [vehicleCount, setVehicleCount] = useState<number>(1);
   const [requestedBodyType, setRequestedBodyType] = useState<string>('카고');
   const [isCustomBodyType, setIsCustomBodyType] = useState<boolean>(false);
   const [confirmedTonnage, setConfirmedTonnage] = useState<string>('검증대기');
+  const [isCustomConfirmedTonnage, setIsCustomConfirmedTonnage] = useState<boolean>(false);
   const [loadingMethod, setLoadingMethod] = useState<string>('지게차');
   const [isCustomLoadingMethod, setIsCustomLoadingMethod] = useState<boolean>(false);
   const [isUrgentException, setIsUrgentException] = useState(false);
@@ -217,22 +211,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   const [editingReqIdx, setEditingReqIdx] = useState<number | null>(null);
   const [editingReqValue, setEditingReqValue] = useState('');
 
-  const [showOriginMgrPanel, setShowOriginMgrPanel] = useState(false);
-  const [newOriginMgrInput, setNewOriginMgrInput] = useState('');
-  const [editingOriginMgrIdx, setEditingOriginMgrIdx] = useState<number | null>(null);
-  const [editingOriginMgrValue, setEditingOriginMgrValue] = useState('');
-
-  const [showWaypointMgrPanel, setShowWaypointMgrPanel] = useState(false);
-  const [newWpMgrInput, setNewWpMgrInput] = useState('');
-  const [editingWpMgrIdx, setEditingWpMgrIdx] = useState<number | null>(null);
-  const [editingWpMgrValue, setEditingWpMgrValue] = useState('');
-
-  const [showDestMgrPanel, setShowDestMgrPanel] = useState(false);
-  const [newDestMgrInput, setNewDestMgrInput] = useState('');
-  const [editingDestMgrIdx, setEditingDestMgrIdx] = useState<number | null>(null);
-  const [editingDestMgrValue, setEditingDestMgrValue] = useState('');
-
-  const [showLocationManager, setShowLocationManager] = useState(false);
+  const [showSiteManagerPanel, setShowSiteManagerPanel] = useState(false);
+  const [showLocationPanel, setShowLocationPanel] = useState(false);
+  const [newSiteManagerInput, setNewSiteManagerInput] = useState('');
+  const [editingSiteMgrIdx, setEditingSiteMgrIdx] = useState<number | null>(null);
+  const [editingSiteMgrValue, setEditingSiteMgrValue] = useState('');
   const [newLocationInput, setNewLocationInput] = useState('');
   const [editingLocIdx, setEditingLocIdx] = useState<number | null>(null);
   const [editingLocValue, setEditingLocValue] = useState('');
@@ -265,26 +248,19 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     setParseFeedback(null);
     setCopiedKakao(false);
     setShowRequesterManager(false);
-    setShowOriginMgrPanel(false);
-    setShowWaypointMgrPanel(false);
-    setShowDestMgrPanel(false);
-    setShowLocationManager(false);
+    setShowSiteManagerPanel(false);
+    setShowLocationPanel(false);
     setShowCategoryManager(false);
     setShowTonnageManager(false);
     setShowBodyTypeManager(false);
     setEditingReqIdx(null);
-    setEditingOriginMgrIdx(null);
-    setEditingWpMgrIdx(null);
-    setEditingDestMgrIdx(null);
+    setEditingSiteMgrIdx(null);
     setEditingLocIdx(null);
     setEditingCatIdx(null);
     setEditingTonIdx(null);
     setEditingBodyIdx(null);
     setNewRequesterInput('');
-    setNewOriginMgrInput('');
-    setEditingOriginMgrValue('');
-    setNewWpMgrInput('');
-    setNewDestMgrInput('');
+    setNewSiteManagerInput('');
     setNewLocationInput('');
     setNewCategoryInput('');
     setNewTonnageInput('');
@@ -326,49 +302,47 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
 
       setTotalWeightKg(editingEntry.totalWeightKg ?? 0);
       setOrigin(editingEntry.origin);
-      setOriginAddress(editingEntry.originAddress || '');
-      setOriginPhone(editingEntry.originPhone || '');
-      const initOriginMgr = editingEntry.originManager || '';
-      setOriginManager(initOriginMgr);
-      setIsCustomOriginManager(
-        Boolean(initOriginMgr) && !effectiveOriginManagers.includes(initOriginMgr)
-      );
       setIsCustomOrigin(
         Boolean(editingEntry.origin) && !effectiveLocations.includes(editingEntry.origin)
       );
+      const initOriginManager =
+        editingEntry.originManager && editingEntry.originPhone
+          ? `${editingEntry.originManager} / ${editingEntry.originPhone}`
+          : editingEntry.originManager || editingEntry.originPhone || '';
+      setOriginManager(initOriginManager);
+      setIsCustomOriginManager(
+        Boolean(initOriginManager) && !effectiveSiteManagers.includes(initOriginManager)
+      );
       const parsedWps = parseWaypointsList(
         editingEntry.waypoints,
-        effectiveLocations,
-        effectiveWaypointManagers,
-        editingEntry.waypointsAddress || '',
+        editingEntry.waypointsManager || '',
         editingEntry.waypointsPhone || '',
-        editingEntry.waypointsManager || ''
+        effectiveLocations,
+        effectiveSiteManagers
       );
       setWaypointItems(parsedWps);
-      const emptyWpMgr = parsedWps.length === 0 ? editingEntry.waypointsManager || '' : '';
-      setEmptyWaypointAddress(parsedWps.length === 0 ? editingEntry.waypointsAddress || '' : '');
-      setEmptyWaypointPhone(parsedWps.length === 0 ? editingEntry.waypointsPhone || '' : '');
-      setEmptyWaypointManager(emptyWpMgr);
-      setIsCustomEmptyWaypointManager(
-        Boolean(emptyWpMgr) && !effectiveWaypointManagers.includes(emptyWpMgr)
-      );
       setDestination(editingEntry.destination);
-      setDestinationAddress(editingEntry.destinationAddress || '');
-      setDestinationPhone(editingEntry.destinationPhone || '');
-      const initDestMgr = editingEntry.destinationManager || '';
-      setDestinationManager(initDestMgr);
-      setIsCustomDestManager(
-        Boolean(initDestMgr) && !effectiveDestManagers.includes(initDestMgr)
-      );
       setIsCustomDestination(
         Boolean(editingEntry.destination) && !effectiveLocations.includes(editingEntry.destination)
+      );
+      const initDestinationManager =
+        editingEntry.destinationManager && editingEntry.destinationPhone
+          ? `${editingEntry.destinationManager} / ${editingEntry.destinationPhone}`
+          : editingEntry.destinationManager || editingEntry.destinationPhone || '';
+      setDestinationManager(initDestinationManager);
+      setIsCustomDestinationManager(
+        Boolean(initDestinationManager) && !effectiveSiteManagers.includes(initDestinationManager)
       );
       setRequestedTonnage(editingEntry.requestedTonnage);
       setIsCustomTonnage(!effectiveTonnages.includes(editingEntry.requestedTonnage));
       setVehicleCount(editingEntry.vehicleCount ?? 1);
       setRequestedBodyType(editingEntry.requestedBodyType);
       setIsCustomBodyType(!effectiveBodyTypes.includes(editingEntry.requestedBodyType));
-      setConfirmedTonnage(editingEntry.confirmedTonnage);
+      const initConfirmed = editingEntry.confirmedTonnage || '검증대기';
+      setConfirmedTonnage(initConfirmed);
+      setIsCustomConfirmedTonnage(
+        initConfirmed !== '검증대기' && !effectiveTonnages.includes(initConfirmed)
+      );
       setLoadingMethod(editingEntry.loadingMethod);
       setIsCustomLoadingMethod(!LOADING_METHOD_PRESETS.includes(editingEntry.loadingMethod as LoadingMethod));
       setIsUrgentException(Boolean(editingEntry.isUrgentException));
@@ -376,9 +350,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       setNotes(editingEntry.notes);
     } else {
       const defaultOrigin = effectiveLocations[0] || '';
-      const defaultDest = effectiveLocations.includes('NKS')
-        ? 'NKS'
-        : effectiveLocations[1] || effectiveLocations[0] || '';
+      const defaultDest =
+        effectiveLocations.find((loc) => loc.startsWith('NKS')) ||
+        effectiveLocations[1] ||
+        effectiveLocations[0] ||
+        '';
       const defaultCat = effectiveCategories[0] || '부품';
       const defaultTon = effectiveTonnages[0] || '1톤';
       const defaultBody = effectiveBodyTypes[0] || '카고';
@@ -402,28 +378,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       setJigQty(1);
       setTotalWeightKg(0);
       setOrigin(defaultOrigin);
-      setOriginAddress('');
-      setOriginPhone('');
+      setIsCustomOrigin(!defaultOrigin);
       setOriginManager('');
       setIsCustomOriginManager(false);
-      setIsCustomOrigin(!defaultOrigin);
       setWaypointItems([]);
-      setEmptyWaypointAddress('');
-      setEmptyWaypointPhone('');
-      setEmptyWaypointManager('');
-      setIsCustomEmptyWaypointManager(false);
       setDestination(defaultDest);
-      setDestinationAddress('');
-      setDestinationPhone('');
-      setDestinationManager('');
-      setIsCustomDestManager(false);
       setIsCustomDestination(!defaultDest);
+      setDestinationManager('');
+      setIsCustomDestinationManager(false);
       setRequestedTonnage(defaultTon);
       setIsCustomTonnage(false);
       setVehicleCount(1);
       setRequestedBodyType(defaultBody);
       setIsCustomBodyType(false);
       setConfirmedTonnage('검증대기');
+      setIsCustomConfirmedTonnage(false);
       setLoadingMethod('지게차');
       setIsCustomLoadingMethod(false);
       setIsUrgentException(false);
@@ -440,23 +409,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     return joined || '-';
   }, [waypointItems]);
 
-  const waypointsAddress = useMemo(() => {
-    if (waypointItems.length === 0) return emptyWaypointAddress.trim();
-    if (!waypointItems.some((item) => item.address.trim())) return '';
-    return waypointItems.map((item) => item.address.trim()).join(' | ');
-  }, [waypointItems, emptyWaypointAddress]);
-
-  const waypointsPhone = useMemo(() => {
-    if (waypointItems.length === 0) return emptyWaypointPhone.trim();
-    if (!waypointItems.some((item) => item.phone.trim())) return '';
-    return waypointItems.map((item) => item.phone.trim()).join(' | ');
-  }, [waypointItems, emptyWaypointPhone]);
-
   const waypointsManager = useMemo(() => {
-    if (waypointItems.length === 0) return emptyWaypointManager.trim();
-    if (!waypointItems.some((item) => item.manager.trim())) return '';
-    return waypointItems.map((item) => item.manager.trim()).join(' | ');
-  }, [waypointItems, emptyWaypointManager]);
+    return waypointItems
+      .map((item) => item.manager.trim())
+      .filter((val) => val && val !== '-')
+      .join(', ');
+  }, [waypointItems]);
 
   const jigSpecString = hasJig ? `${jigLength}×${jigWidth}×${jigHeight}` : '-';
 
@@ -568,36 +526,30 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       setOrigin(parsed.origin);
       setIsCustomOrigin(!effectiveLocations.includes(parsed.origin));
     }
-    if (parsed.originAddress) setOriginAddress(parsed.originAddress);
-    if (parsed.originPhone) setOriginPhone(parsed.originPhone);
-    if (parsed.originManager) {
-      setOriginManager(parsed.originManager);
-      setIsCustomOriginManager(!effectiveOriginManagers.includes(parsed.originManager));
+    const parsedOrigMgr = [parsed.originManager, parsed.originPhone].filter(Boolean).join(' / ');
+    if (parsedOrigMgr) {
+      setOriginManager(parsedOrigMgr);
+      setIsCustomOriginManager(!effectiveSiteManagers.includes(parsedOrigMgr));
     }
-    if (parsed.waypoints) {
+    if (parsed.waypoints || parsed.waypointsManager || parsed.waypointsPhone) {
       const parsedWps = parseWaypointsList(
-        parsed.waypoints,
-        effectiveLocations,
-        effectiveWaypointManagers,
-        parsed.waypointsAddress || '',
+        parsed.waypoints || '',
+        parsed.waypointsManager || '',
         parsed.waypointsPhone || '',
-        parsed.waypointsManager || ''
+        effectiveLocations,
+        effectiveSiteManagers
       );
       setWaypointItems(parsedWps);
-      setEmptyWaypointAddress(parsedWps.length === 0 ? parsed.waypointsAddress || '' : '');
-      setEmptyWaypointPhone(parsedWps.length === 0 ? parsed.waypointsPhone || '' : '');
-      const emptyMgr = parsedWps.length === 0 ? parsed.waypointsManager || '' : '';
-      setEmptyWaypointManager(emptyMgr);
-      setIsCustomEmptyWaypointManager(
-        Boolean(emptyMgr) && !effectiveWaypointManagers.includes(emptyMgr)
-      );
     }
     if (parsed.destination) {
       setDestination(parsed.destination);
       setIsCustomDestination(!effectiveLocations.includes(parsed.destination));
     }
-    if (parsed.destinationAddress) setDestinationAddress(parsed.destinationAddress);
-    if (parsed.destinationPhone) setDestinationPhone(parsed.destinationPhone);
+    const parsedDestMgr = [parsed.destinationManager, parsed.destinationPhone].filter(Boolean).join(' / ');
+    if (parsedDestMgr) {
+      setDestinationManager(parsedDestMgr);
+      setIsCustomDestinationManager(!effectiveSiteManagers.includes(parsedDestMgr));
+    }
     if (parsed.itemCategory) {
       setItemCategory(parsed.itemCategory);
       setIsCustomCategory(!effectiveCategories.includes(parsed.itemCategory));
@@ -646,17 +598,17 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       unloadingDate,
       unloadingTime,
       origin,
-      originAddress,
-      originManager,
-      originPhone,
+      originAddress: editingEntry?.originAddress || '',
+      originManager: originManager.trim(),
+      originPhone: '',
       waypoints,
-      waypointsAddress,
-      waypointsPhone,
+      waypointsAddress: editingEntry?.waypointsAddress || '',
+      waypointsPhone: '',
       waypointsManager,
       destination,
-      destinationAddress,
-      destinationPhone,
-      destinationManager,
+      destinationAddress: editingEntry?.destinationAddress || '',
+      destinationPhone: '',
+      destinationManager: destinationManager.trim(),
       itemName,
       pltCount,
       jigSpec: jigSpecString,
@@ -678,51 +630,6 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   };
 
   // --- Preset Management Handlers ---
-  const syncEditedPersonPreset = (oldVal: string, trimmed: string) => {
-    if (requester === oldVal) {
-      setRequester(trimmed);
-      setIsCustomRequester(false);
-    }
-    if (originManager === oldVal) {
-      setOriginManager(trimmed);
-      setIsCustomOriginManager(false);
-    }
-    if (emptyWaypointManager === oldVal) {
-      setEmptyWaypointManager(trimmed);
-      setIsCustomEmptyWaypointManager(false);
-    }
-    setWaypointItems((prev) =>
-      prev.map((item) =>
-        item.manager === oldVal ? { ...item, manager: trimmed, isCustomManager: false } : item
-      )
-    );
-    if (destinationManager === oldVal) {
-      setDestinationManager(trimmed);
-      setIsCustomDestManager(false);
-    }
-  };
-
-  const syncDeletedPersonPreset = (target: string, next: string[]) => {
-    if (requester === target) {
-      setRequester(next[0] || '');
-      setIsCustomRequester(next.length === 0);
-    }
-    if (originManager === target) {
-      setIsCustomOriginManager(true);
-    }
-    if (emptyWaypointManager === target) {
-      setIsCustomEmptyWaypointManager(true);
-    }
-    setWaypointItems((prev) =>
-      prev.map((item) =>
-        item.manager === target ? { ...item, isCustomManager: true } : item
-      )
-    );
-    if (destinationManager === target) {
-      setIsCustomDestManager(true);
-    }
-  };
-
   const handleAddRequesterPreset = async () => {
     const trimmed = newRequesterInput.trim();
     if (!trimmed || effectiveRequesters.includes(trimmed)) return;
@@ -741,7 +648,10 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       .map((item, i) => (i === idx ? trimmed : item))
       .filter((item, i, arr) => arr.indexOf(item) === i);
     await onUpdatePresets({ requesters: next });
-    syncEditedPersonPreset(oldVal, trimmed);
+    if (requester === oldVal) {
+      setRequester(trimmed);
+      setIsCustomRequester(false);
+    }
     setEditingReqIdx(null);
     setEditingReqValue('');
   };
@@ -750,110 +660,79 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     const target = effectiveRequesters[idx];
     const next = effectiveRequesters.filter((_, i) => i !== idx);
     await onUpdatePresets({ requesters: next });
-    syncDeletedPersonPreset(target, next);
+    if (requester === target) {
+      setRequester(next[0] || '');
+      setIsCustomRequester(next.length === 0);
+    }
     if (editingReqIdx === idx) {
       setEditingReqIdx(null);
       setEditingReqValue('');
     }
   };
 
-  const handleAddOriginManagerPreset = async () => {
-    const trimmed = newOriginMgrInput.trim();
-    if (!trimmed || effectiveOriginManagers.includes(trimmed)) return;
-    const next = [...effectiveOriginManagers, trimmed];
-    await onUpdatePresets({ requesters: next });
-    setOriginManager(trimmed);
-    setIsCustomOriginManager(false);
-    setNewOriginMgrInput('');
+  const handleAddSiteManagerPreset = async () => {
+    const trimmed = newSiteManagerInput.trim();
+    if (!trimmed || effectiveSiteManagers.includes(trimmed)) return;
+    const next = [...effectiveSiteManagers, trimmed];
+    await onUpdatePresets({
+      originManagers: next,
+      waypointManagers: next,
+      destinationManagers: next,
+    });
+    setNewSiteManagerInput('');
   };
 
-  const handleSaveEditedOriginManagerPreset = async (idx: number) => {
-    const trimmed = editingOriginMgrValue.trim();
-    const oldVal = effectiveOriginManagers[idx];
+  const handleSaveEditedSiteManagerPreset = async (idx: number) => {
+    const trimmed = editingSiteMgrValue.trim();
+    const oldVal = effectiveSiteManagers[idx];
     if (!trimmed || !oldVal) return;
-    const next = effectiveOriginManagers
+    const next = effectiveSiteManagers
       .map((item, i) => (i === idx ? trimmed : item))
       .filter((item, i, arr) => arr.indexOf(item) === i);
-    await onUpdatePresets({ requesters: next });
-    syncEditedPersonPreset(oldVal, trimmed);
-    setEditingOriginMgrIdx(null);
-    setEditingOriginMgrValue('');
-  };
-
-  const handleDeleteOriginManagerPreset = async (idx: number) => {
-    const target = effectiveOriginManagers[idx];
-    const next = effectiveOriginManagers.filter((_, i) => i !== idx);
-    await onUpdatePresets({ requesters: next });
-    syncDeletedPersonPreset(target, next);
-    if (editingOriginMgrIdx === idx) {
-      setEditingOriginMgrIdx(null);
-      setEditingOriginMgrValue('');
+    await onUpdatePresets({
+      originManagers: next,
+      waypointManagers: next,
+      destinationManagers: next,
+    });
+    if (originManager === oldVal) {
+      setOriginManager(trimmed);
+      setIsCustomOriginManager(false);
     }
-  };
-
-  const handleAddWaypointManagerPreset = async () => {
-    const trimmed = newWpMgrInput.trim();
-    if (!trimmed || effectiveWaypointManagers.includes(trimmed)) return;
-    const next = [...effectiveWaypointManagers, trimmed];
-    await onUpdatePresets({ requesters: next });
-    setNewWpMgrInput('');
-  };
-
-  const handleSaveEditedWaypointManagerPreset = async (idx: number) => {
-    const trimmed = editingWpMgrValue.trim();
-    const oldVal = effectiveWaypointManagers[idx];
-    if (!trimmed || !oldVal) return;
-    const next = effectiveWaypointManagers
-      .map((item, i) => (i === idx ? trimmed : item))
-      .filter((item, i, arr) => arr.indexOf(item) === i);
-    await onUpdatePresets({ requesters: next });
-    syncEditedPersonPreset(oldVal, trimmed);
-    setEditingWpMgrIdx(null);
-    setEditingWpMgrValue('');
-  };
-
-  const handleDeleteWaypointManagerPreset = async (idx: number) => {
-    const target = effectiveWaypointManagers[idx];
-    const next = effectiveWaypointManagers.filter((_, i) => i !== idx);
-    await onUpdatePresets({ requesters: next });
-    syncDeletedPersonPreset(target, next);
-    if (editingWpMgrIdx === idx) {
-      setEditingWpMgrIdx(null);
-      setEditingWpMgrValue('');
+    setWaypointItems((prev) =>
+      prev.map((item) =>
+        item.manager === oldVal ? { ...item, manager: trimmed, isCustomManager: false } : item
+      )
+    );
+    if (destinationManager === oldVal) {
+      setDestinationManager(trimmed);
+      setIsCustomDestinationManager(false);
     }
+    setEditingSiteMgrIdx(null);
+    setEditingSiteMgrValue('');
   };
 
-  const handleAddDestManagerPreset = async () => {
-    const trimmed = newDestMgrInput.trim();
-    if (!trimmed || effectiveDestManagers.includes(trimmed)) return;
-    const next = [...effectiveDestManagers, trimmed];
-    await onUpdatePresets({ requesters: next });
-    setDestinationManager(trimmed);
-    setIsCustomDestManager(false);
-    setNewDestMgrInput('');
-  };
-
-  const handleSaveEditedDestManagerPreset = async (idx: number) => {
-    const trimmed = editingDestMgrValue.trim();
-    const oldVal = effectiveDestManagers[idx];
-    if (!trimmed || !oldVal) return;
-    const next = effectiveDestManagers
-      .map((item, i) => (i === idx ? trimmed : item))
-      .filter((item, i, arr) => arr.indexOf(item) === i);
-    await onUpdatePresets({ requesters: next });
-    syncEditedPersonPreset(oldVal, trimmed);
-    setEditingDestMgrIdx(null);
-    setEditingDestMgrValue('');
-  };
-
-  const handleDeleteDestManagerPreset = async (idx: number) => {
-    const target = effectiveDestManagers[idx];
-    const next = effectiveDestManagers.filter((_, i) => i !== idx);
-    await onUpdatePresets({ requesters: next });
-    syncDeletedPersonPreset(target, next);
-    if (editingDestMgrIdx === idx) {
-      setEditingDestMgrIdx(null);
-      setEditingDestMgrValue('');
+  const handleDeleteSiteManagerPreset = async (idx: number) => {
+    const target = effectiveSiteManagers[idx];
+    const next = effectiveSiteManagers.filter((_, i) => i !== idx);
+    await onUpdatePresets({
+      originManagers: next,
+      waypointManagers: next,
+      destinationManagers: next,
+    });
+    if (originManager === target) {
+      setIsCustomOriginManager(true);
+    }
+    setWaypointItems((prev) =>
+      prev.map((item) =>
+        item.manager === target ? { ...item, isCustomManager: true } : item
+      )
+    );
+    if (destinationManager === target) {
+      setIsCustomDestinationManager(true);
+    }
+    if (editingSiteMgrIdx === idx) {
+      setEditingSiteMgrIdx(null);
+      setEditingSiteMgrValue('');
     }
   };
 
@@ -973,6 +852,10 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       setRequestedTonnage(trimmed);
       setIsCustomTonnage(false);
     }
+    if (confirmedTonnage === oldVal) {
+      setConfirmedTonnage(trimmed);
+      setIsCustomConfirmedTonnage(false);
+    }
     setEditingTonIdx(null);
     setEditingTonValue('');
   };
@@ -984,6 +867,9 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     if (requestedTonnage === target) {
       setRequestedTonnage(next[0] || '');
       setIsCustomTonnage(next.length === 0);
+    }
+    if (confirmedTonnage === target) {
+      setIsCustomConfirmedTonnage(true);
     }
     if (editingTonIdx === idx) {
       setEditingTonIdx(null);
@@ -1057,7 +943,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     try {
       const ok = await onSave(
         {
-          dispatchStatus: editingEntry?.dispatchStatus || '',
+          dispatchStatus: editingEntry ? editingEntry.dispatchStatus ?? '' : '배차대기',
           requestDate,
           loadingDate,
           loadingTime,
@@ -1072,16 +958,16 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
           jigQty: hasJig ? Math.max(1, Number(jigQty) || 1) : 0,
           totalWeightKg: Math.max(0, Number(totalWeightKg) || 0),
           origin: origin.trim() || '-',
-          originAddress: originAddress.trim(),
+          originAddress: editingEntry?.originAddress || '',
           originManager: originManager.trim(),
-          originPhone: originPhone.trim(),
+          originPhone: '',
           waypoints: waypoints.trim() || '-',
-          waypointsAddress,
-          waypointsPhone,
+          waypointsAddress: editingEntry?.waypointsAddress || '',
+          waypointsPhone: '',
           waypointsManager,
           destination: destination.trim() || '-',
-          destinationAddress: destinationAddress.trim(),
-          destinationPhone: destinationPhone.trim(),
+          destinationAddress: editingEntry?.destinationAddress || '',
+          destinationPhone: '',
           destinationManager: destinationManager.trim(),
           requestedTonnage: requestedTonnage.trim() || '1톤',
           requestedBodyType: requestedBodyType.trim() || '카고',
@@ -1106,59 +992,100 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">
-              {editingEntry ? `배차 내역 수정 · NO.${editingEntry.no}` : '신규 용차 배차 요청 및 표준 적재 검증'}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              1100×1100 PLT 및 지그 치수 기반 권장톤수 자동 산출 · ±1일 동일 노선 중복 감지
-            </p>
+        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200 bg-slate-50">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 flex-1 min-w-0">
+            <div className="shrink-0">
+              <h2 className="text-base font-bold text-slate-900">
+                {editingEntry ? `배차 내역 수정 · NO.${editingEntry.no}` : '신규 용차 배차 요청 및 표준 적재 검증'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                1100×1100 PLT 및 지그 치수 기반 권장톤수 자동 산출 · ±1일 동일 노선 중복 감지
+              </p>
+            </div>
+            {previewOverlaps.length > 0 && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50/80 px-3 py-2 space-y-1 lg:max-w-md max-h-20 overflow-y-auto">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
+                  <GitMerge className="w-3.5 h-3.5 shrink-0" />
+                  ±1일 동일·경유 노선 사전 감지 ({previewOverlaps.length}건)
+                </div>
+                {previewOverlaps.map((ov) => (
+                  <div key={ov.targetId} className="text-[11px] text-amber-800 leading-snug">
+                    · {ov.suggestion}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="닫기"
-            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors"
+            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Mode Switcher */}
-        <div className="flex items-center justify-between px-6 py-2.5 border-b border-slate-200 bg-white">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+        {/* Mode Switcher & Primary Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2.5 border-b border-slate-200 bg-white">
+          <div className="flex items-center gap-2 shrink-0">
+            {activeTab === 'form' && (
+              <button
+                type="submit"
+                form="dispatch-request-form"
+                disabled={isSaving}
+                className="px-4 py-1.5 text-xs font-semibold rounded-md bg-blue-900 text-white hover:bg-blue-800 disabled:opacity-60 transition-colors whitespace-nowrap"
+              >
+                {isSaving
+                  ? '저장 중...'
+                  : editingEntry
+                    ? '수정 내역 저장'
+                    : '배차 관리대장에 등록'}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setActiveTab('form')}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                activeTab === 'form' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
+              onClick={onClose}
+              className="px-3.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
-              배차 정보 입력 · 적재 검증
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('kakao_paste')}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
-                activeTab === 'kakao_paste'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ClipboardPaste className="w-3.5 h-3.5" />
-              카카오톡 요청 양식 붙여넣기 (자동 입력)
+              취소
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleCopyKakaoOutput}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            {copiedKakao ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiedKakao ? '카톡 양식 복사됨' : '현재 입력값 카톡 양식 복사'}
-          </button>
+          <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+            <button
+              type="button"
+              onClick={handleCopyKakaoOutput}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              {copiedKakao ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedKakao ? '카톡 양식 복사됨' : '현재 입력값 카톡 양식 복사'}
+            </button>
+
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+              <button
+                type="button"
+                onClick={() => setActiveTab('form')}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  activeTab === 'form' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                배차 정보 입력 · 적재 검증
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('kakao_paste')}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+                  activeTab === 'kakao_paste'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                카카오톡 요청 양식 붙여넣기 (자동 입력)
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* Modal Body */}
@@ -1210,7 +1137,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
+          <form id="dispatch-request-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
             {parseFeedback && (
               <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5">
                 {parseFeedback}
@@ -1369,9 +1296,9 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                     <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-blue-950">
-                          요청자 · 담당자 공통 항목 관리 (추가 · 수정 · 삭제)
+                          요청자 항목 관리 (추가 · 수정 · 삭제)
                         </span>
-                        <span className="text-[11px] text-slate-500">요청자·출발·경유·도착 담당자 공통 적용</span>
+                        <span className="text-[11px] text-slate-500">저장 시 전체 기기 공통 적용</span>
                       </div>
                       <div className="flex gap-2">
                         <input
@@ -1384,7 +1311,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                               void handleAddRequesterPreset();
                             }
                           }}
-                          placeholder="새 요청자 이름/직급 입력 (예: 홍길동 책임)"
+                          placeholder="예: 이름/직급/업체명/주소/전화번호"
                           className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
                         />
                         <button
@@ -1467,653 +1394,114 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                   )}
                 </div>
 
-                {/* Section 1.5: Origin, Waypoint & Destination Managers + Phone Numbers (Above Route) */}
+                {/* Section 2: Route */}
                 <div className="space-y-2.5">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {/* 출발지 담당자 */}
-                    <div>
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <label className="block text-xs font-medium text-slate-700">
-                          출발지 담당자
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setShowOriginMgrPanel((v) => !v)}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
-                        >
-                          <Settings2 className="w-3 h-3" />
-                          {showOriginMgrPanel ? '닫기' : '관리'}
-                        </button>
-                      </div>
-                      <select
-                        value={isCustomOriginManager ? '__CUSTOM__' : originManager}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val === '__CUSTOM__') {
-                            setIsCustomOriginManager(true);
-                            if (effectiveOriginManagers.includes(originManager)) {
-                              setOriginManager('');
-                            }
-                          } else {
-                            setIsCustomOriginManager(false);
-                            setOriginManager(val);
-                          }
-                        }}
-                        aria-label="출발지 담당자"
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800">
+                      운송 노선 (출발지 · 경유지 · 도착지)
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowSiteManagerPanel((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-800 hover:text-blue-950"
                       >
-                        <option value="">담당자 선택</option>
-                        {effectiveOriginManagers.map((mgr) => (
-                          <option key={mgr} value={mgr}>
-                            {mgr}
-                          </option>
-                        ))}
-                        <option value="__CUSTOM__">직접입력</option>
-                      </select>
-                      {isCustomOriginManager && (
-                        <input
-                          type="text"
-                          value={originManager}
-                          onChange={(e) => setOriginManager(e.target.value)}
-                          placeholder="출발지 담당자 입력"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                        />
-                      )}
-                      <input
-                        type="tel"
-                        value={originPhone}
-                        onChange={(e) => setOriginPhone(e.target.value)}
-                        placeholder="출발지 담당자 전화번호"
-                        aria-label="출발지 담당자 전화번호"
-                        className="mt-1.5 w-full h-8 px-2.5 text-xs font-mono-tabular rounded-md border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-blue-800"
-                      />
+                        <Settings2 className="w-3.5 h-3.5" />
+                        {showSiteManagerPanel ? '담당자 이름/전화번호 닫기' : '담당자 이름/전화번호 등록'}
+                      </button>
+                      <span className="text-slate-300 text-xs" aria-hidden="true">|</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowLocationPanel((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-800 hover:text-blue-950"
+                      >
+                        <Settings2 className="w-3.5 h-3.5" />
+                        {showLocationPanel ? '업체명/주소 닫기' : '업체명/주소 등록'}
+                      </button>
                     </div>
+                  </div>
 
-                    {/* 경유지 담당자 */}
+                  <div className="space-y-3">
                     <div>
-                      {waypointItems.length === 0 ? (
+                      <label className="block text-xs font-medium text-slate-700 mb-1">출발지 *</label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
-                          <div className="flex items-center justify-between gap-1 mb-1">
-                            <label className="block text-xs font-medium text-slate-700">
-                              경유지 담당자
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => setShowWaypointMgrPanel((v) => !v)}
-                              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
-                            >
-                              <Settings2 className="w-3 h-3" />
-                              {showWaypointMgrPanel ? '닫기' : '관리'}
-                            </button>
-                          </div>
+                          <span className="block text-[11px] text-slate-500 mb-1">담당자 이름/전화번호</span>
                           <select
-                            value={isCustomEmptyWaypointManager ? '__CUSTOM__' : emptyWaypointManager}
+                            aria-label="출발지 담당자 이름/전화번호"
+                            value={isCustomOriginManager ? '__CUSTOM__' : originManager}
                             onChange={(e) => {
                               const val = e.target.value;
                               if (val === '__CUSTOM__') {
-                                setIsCustomEmptyWaypointManager(true);
-                                if (effectiveWaypointManagers.includes(emptyWaypointManager)) {
-                                  setEmptyWaypointManager('');
+                                setIsCustomOriginManager(true);
+                                if (effectiveSiteManagers.includes(originManager)) {
+                                  setOriginManager('');
                                 }
                               } else {
-                                setIsCustomEmptyWaypointManager(false);
-                                setEmptyWaypointManager(val);
+                                setIsCustomOriginManager(false);
+                                setOriginManager(val);
                               }
                             }}
-                            aria-label="경유지 담당자"
                             className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
                           >
-                            <option value="">담당자 선택</option>
-                            {effectiveWaypointManagers.map((mgr) => (
-                              <option key={mgr} value={mgr}>
-                                {mgr}
+                            <option value="">담당자 이름/전화번호 선택</option>
+                            {effectiveSiteManagers.map((person) => (
+                              <option key={person} value={person}>
+                                {person}
                               </option>
                             ))}
                             <option value="__CUSTOM__">직접입력</option>
                           </select>
-                          {isCustomEmptyWaypointManager && (
+                          {isCustomOriginManager && (
                             <input
                               type="text"
-                              value={emptyWaypointManager}
-                              onChange={(e) => setEmptyWaypointManager(e.target.value)}
-                              placeholder="경유지 담당자 입력"
+                              value={originManager}
+                              onChange={(e) => setOriginManager(e.target.value)}
+                              placeholder="예: 홍길동 / 010-1234-5678"
                               className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
                             />
                           )}
-                          <input
-                            type="tel"
-                            value={emptyWaypointPhone}
-                            onChange={(e) => setEmptyWaypointPhone(e.target.value)}
-                            placeholder="경유지 담당자 전화번호"
-                            aria-label="경유지 담당자 전화번호"
-                            className="mt-1.5 w-full h-8 px-2.5 text-xs font-mono-tabular rounded-md border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-blue-800"
-                          />
                         </div>
-                      ) : (
-                        <div className="space-y-2.5">
-                          {waypointItems.map((wp, idx) => (
-                            <div key={idx}>
-                              <div className="flex items-center justify-between gap-1 mb-1">
-                                <label className="block text-xs font-medium text-slate-700">
-                                  {waypointItems.length > 1
-                                    ? `경유지 ${idx + 1} 담당자`
-                                    : '경유지 담당자'}
-                                </label>
-                                {idx === 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowWaypointMgrPanel((v) => !v)}
-                                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
-                                  >
-                                    <Settings2 className="w-3 h-3" />
-                                    {showWaypointMgrPanel ? '닫기' : '관리'}
-                                  </button>
-                                )}
-                              </div>
-                              <select
-                                value={wp.isCustomManager ? '__CUSTOM__' : wp.manager}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setWaypointItems((prev) =>
-                                    prev.map((item, i) => {
-                                      if (i !== idx) return item;
-                                      if (val === '__CUSTOM__') {
-                                        return {
-                                          ...item,
-                                          manager: effectiveWaypointManagers.includes(item.manager)
-                                            ? ''
-                                            : item.manager,
-                                          isCustomManager: true,
-                                        };
-                                      }
-                                      return { ...item, manager: val, isCustomManager: false };
-                                    })
-                                  );
-                                }}
-                                aria-label={`경유지 ${idx + 1} 담당자`}
-                                className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                              >
-                                <option value="">담당자 선택</option>
-                                {effectiveWaypointManagers.map((mgr) => (
-                                  <option key={mgr} value={mgr}>
-                                    {mgr}
-                                  </option>
-                                ))}
-                                <option value="__CUSTOM__">직접입력</option>
-                              </select>
-                              {wp.isCustomManager && (
-                                <input
-                                  type="text"
-                                  value={wp.manager}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setWaypointItems((prev) =>
-                                      prev.map((item, i) =>
-                                        i === idx ? { ...item, manager: val } : item
-                                      )
-                                    );
-                                  }}
-                                  placeholder={
-                                    waypointItems.length > 1
-                                      ? `경유지 ${idx + 1} 담당자 입력`
-                                      : '경유지 담당자 입력'
-                                  }
-                                  className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                                />
-                              )}
-                              <input
-                                type="tel"
-                                value={wp.phone}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setWaypointItems((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx ? { ...item, phone: val } : item
-                                    )
-                                  );
-                                }}
-                                placeholder={
-                                  waypointItems.length > 1
-                                    ? `경유지 ${idx + 1} 담당자 전화번호`
-                                    : '경유지 담당자 전화번호'
+                        <div>
+                          <span className="block text-[11px] text-slate-500 mb-1">업체명/주소 *</span>
+                          <select
+                            aria-label="출발지 업체명/주소"
+                            required={!isCustomOrigin}
+                            value={isCustomOrigin ? '__CUSTOM__' : origin}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__CUSTOM__') {
+                                setIsCustomOrigin(true);
+                                if (effectiveLocations.includes(origin)) {
+                                  setOrigin('');
                                 }
-                                aria-label={`경유지 ${idx + 1} 담당자 전화번호`}
-                                className="mt-1.5 w-full h-8 px-2.5 text-xs font-mono-tabular rounded-md border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-blue-800"
-                              />
-                            </div>
-                          ))}
+                              } else {
+                                setIsCustomOrigin(false);
+                                setOrigin(val);
+                              }
+                            }}
+                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                          >
+                            <option value="">업체명/주소 선택</option>
+                            {effectiveLocations.map((loc) => (
+                              <option key={loc} value={loc}>
+                                {loc}
+                              </option>
+                            ))}
+                            <option value="__CUSTOM__">직접입력</option>
+                          </select>
+                          {isCustomOrigin && (
+                            <input
+                              type="text"
+                              required
+                              list="known-sites-list"
+                              value={origin}
+                              onChange={(e) => setOrigin(e.target.value)}
+                              placeholder="출발지 업체명/주소 입력"
+                              className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                            />
+                          )}
                         </div>
-                      )}
-                    </div>
-
-                    {/* 도착지 담당자 */}
-                    <div>
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <label className="block text-xs font-medium text-slate-700">
-                          도착지 담당자
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setShowDestMgrPanel((v) => !v)}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
-                        >
-                          <Settings2 className="w-3 h-3" />
-                          {showDestMgrPanel ? '닫기' : '관리'}
-                        </button>
-                      </div>
-                      <select
-                        value={isCustomDestManager ? '__CUSTOM__' : destinationManager}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val === '__CUSTOM__') {
-                            setIsCustomDestManager(true);
-                            if (effectiveDestManagers.includes(destinationManager)) {
-                              setDestinationManager('');
-                            }
-                          } else {
-                            setIsCustomDestManager(false);
-                            setDestinationManager(val);
-                          }
-                        }}
-                        aria-label="도착지 담당자"
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                      >
-                        <option value="">담당자 선택</option>
-                        {effectiveDestManagers.map((mgr) => (
-                          <option key={mgr} value={mgr}>
-                            {mgr}
-                          </option>
-                        ))}
-                        <option value="__CUSTOM__">직접입력</option>
-                      </select>
-                      {isCustomDestManager && (
-                        <input
-                          type="text"
-                          value={destinationManager}
-                          onChange={(e) => setDestinationManager(e.target.value)}
-                          placeholder="도착지 담당자 입력"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                        />
-                      )}
-                      <input
-                        type="tel"
-                        value={destinationPhone}
-                        onChange={(e) => setDestinationPhone(e.target.value)}
-                        placeholder="도착지 담당자 전화번호"
-                        aria-label="도착지 담당자 전화번호"
-                        className="mt-1.5 w-full h-8 px-2.5 text-xs font-mono-tabular rounded-md border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-blue-800"
-                      />
-                    </div>
-                  </div>
-
-                  {showOriginMgrPanel && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-blue-950">
-                          출발지 담당자 · 요청자 공통 항목 관리 (추가 · 수정 · 삭제)
-                        </span>
-                        <span className="text-[11px] text-slate-500">요청자·출발·경유·도착 담당자 공통 적용</span>
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={newOriginMgrInput}
-                          onChange={(e) => setNewOriginMgrInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void handleAddOriginManagerPreset();
-                            }
-                          }}
-                          placeholder="새 출발지 담당자 입력 (예: 김담당)"
-                          className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleAddOriginManagerPreset()}
-                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          추가
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto">
-                        {effectiveOriginManagers.map((item, idx) => (
-                          <div
-                            key={`${item}-${idx}`}
-                            className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
-                          >
-                            {editingOriginMgrIdx === idx ? (
-                              <>
-                                <input
-                                  type="text"
-                                  value={editingOriginMgrValue}
-                                  onChange={(e) => setEditingOriginMgrValue(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      void handleSaveEditedOriginManagerPreset(idx);
-                                    }
-                                  }}
-                                  className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => void handleSaveEditedOriginManagerPreset(idx)}
-                                  className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
-                                >
-                                  저장
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingOriginMgrIdx(null);
-                                    setEditingOriginMgrValue('');
-                                  }}
-                                  className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
-                                >
-                                  취소
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <span className="truncate text-slate-800 font-medium">{item}</span>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingOriginMgrIdx(idx);
-                                      setEditingOriginMgrValue(item);
-                                    }}
-                                    title="수정"
-                                    className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDeleteOriginManagerPreset(idx)}
-                                    title="삭제"
-                                    className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {showWaypointMgrPanel && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-blue-950">
-                          경유지 담당자 · 요청자 공통 항목 관리 (추가 · 수정 · 삭제)
-                        </span>
-                        <span className="text-[11px] text-slate-500">요청자·출발·경유·도착 담당자 공통 적용</span>
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={newWpMgrInput}
-                          onChange={(e) => setNewWpMgrInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void handleAddWaypointManagerPreset();
-                            }
-                          }}
-                          placeholder="새 경유지 담당자 입력 (예: 홍담당)"
-                          className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleAddWaypointManagerPreset()}
-                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          추가
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto">
-                        {effectiveWaypointManagers.map((item, idx) => (
-                          <div
-                            key={`${item}-${idx}`}
-                            className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
-                          >
-                            {editingWpMgrIdx === idx ? (
-                              <>
-                                <input
-                                  type="text"
-                                  value={editingWpMgrValue}
-                                  onChange={(e) => setEditingWpMgrValue(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      void handleSaveEditedWaypointManagerPreset(idx);
-                                    }
-                                  }}
-                                  className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => void handleSaveEditedWaypointManagerPreset(idx)}
-                                  className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
-                                >
-                                  저장
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingWpMgrIdx(null);
-                                    setEditingWpMgrValue('');
-                                  }}
-                                  className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
-                                >
-                                  취소
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <span className="truncate text-slate-800 font-medium">{item}</span>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingWpMgrIdx(idx);
-                                      setEditingWpMgrValue(item);
-                                    }}
-                                    title="수정"
-                                    className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDeleteWaypointManagerPreset(idx)}
-                                    title="삭제"
-                                    className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {showDestMgrPanel && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-blue-950">
-                          도착지 담당자 · 요청자 공통 항목 관리 (추가 · 수정 · 삭제)
-                        </span>
-                        <span className="text-[11px] text-slate-500">요청자·출발·경유·도착 담당자 공통 적용</span>
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={newDestMgrInput}
-                          onChange={(e) => setNewDestMgrInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void handleAddDestManagerPreset();
-                            }
-                          }}
-                          placeholder="새 도착지 담당자 입력 (예: 박담당)"
-                          className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleAddDestManagerPreset()}
-                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          추가
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto">
-                        {effectiveDestManagers.map((item, idx) => (
-                          <div
-                            key={`${item}-${idx}`}
-                            className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
-                          >
-                            {editingDestMgrIdx === idx ? (
-                              <>
-                                <input
-                                  type="text"
-                                  value={editingDestMgrValue}
-                                  onChange={(e) => setEditingDestMgrValue(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      void handleSaveEditedDestManagerPreset(idx);
-                                    }
-                                  }}
-                                  className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => void handleSaveEditedDestManagerPreset(idx)}
-                                  className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
-                                >
-                                  저장
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingDestMgrIdx(null);
-                                    setEditingDestMgrValue('');
-                                  }}
-                                  className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
-                                >
-                                  취소
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <span className="truncate text-slate-800 font-medium">{item}</span>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingDestMgrIdx(idx);
-                                      setEditingDestMgrValue(item);
-                                    }}
-                                    title="수정"
-                                    className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDeleteDestManagerPreset(idx)}
-                                    title="삭제"
-                                    className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Section 2: Route */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-800">
-                      운송 노선 (출발지 · 경유지 · 도착지)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowLocationManager((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-800 hover:text-blue-950"
-                    >
-                      <Settings2 className="w-3.5 h-3.5" />
-                      {showLocationManager ? '공통 거점 관리 닫기' : '공통 거점 추가·수정·삭제'}
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">출발지 *</label>
-                      <select
-                        required={!isCustomOrigin}
-                        value={isCustomOrigin ? '__CUSTOM__' : origin}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val === '__CUSTOM__') {
-                            setIsCustomOrigin(true);
-                            if (effectiveLocations.includes(origin)) {
-                              setOrigin('');
-                            }
-                          } else {
-                            setIsCustomOrigin(false);
-                            setOrigin(val);
-                          }
-                        }}
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                      >
-                        <option value="">출발지 선택</option>
-                        {effectiveLocations.map((loc) => (
-                          <option key={loc} value={loc}>
-                            {loc}
-                          </option>
-                        ))}
-                        <option value="__CUSTOM__">직접입력</option>
-                      </select>
-                      {isCustomOrigin && (
-                        <input
-                          type="text"
-                          required
-                          list="known-sites-list"
-                          value={origin}
-                          onChange={(e) => setOrigin(e.target.value)}
-                          placeholder="출발지 업체명 입력"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                        />
-                      )}
-                      <div className="mt-1.5 space-y-1.5">
-                        <input
-                          type="text"
-                          value={originAddress}
-                          onChange={(e) => setOriginAddress(e.target.value)}
-                          placeholder="출발지 주소 입력"
-                          aria-label="출발지 주소"
-                          className="w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-blue-800"
-                        />
                       </div>
                     </div>
                     <div>
@@ -2124,34 +1512,15 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (waypointItems.length === 0) {
-                              setWaypointItems([
-                                {
-                                  value: '',
-                                  isCustom: false,
-                                  address: emptyWaypointAddress,
-                                  phone: emptyWaypointPhone,
-                                  manager: emptyWaypointManager,
-                                  isCustomManager: isCustomEmptyWaypointManager,
-                                },
-                              ]);
-                              setEmptyWaypointAddress('');
-                              setEmptyWaypointPhone('');
-                              setEmptyWaypointManager('');
-                              setIsCustomEmptyWaypointManager(false);
-                            } else {
-                              setWaypointItems((prev) => [
-                                ...prev,
-                                {
-                                  value: '',
-                                  isCustom: false,
-                                  address: '',
-                                  phone: '',
-                                  manager: '',
-                                  isCustomManager: false,
-                                },
-                              ]);
-                            }
+                            setWaypointItems((prev) => [
+                              ...prev,
+                              {
+                                manager: '',
+                                isCustomManager: false,
+                                value: '',
+                                isCustom: false,
+                              },
+                            ]);
                           }}
                           className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
                         >
@@ -2160,101 +1529,177 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                         </button>
                       </div>
                       {waypointItems.length === 0 ? (
-                        <>
-                          <select
-                            value="-"
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val === '-') return;
-                              if (val === '__CUSTOM__') {
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <span className="block text-[11px] text-slate-500 mb-1">담당자 이름/전화번호</span>
+                            <select
+                              aria-label="경유지 담당자 이름/전화번호"
+                              value="-"
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === '-') return;
                                 setWaypointItems([
                                   {
+                                    manager: val === '__CUSTOM__' ? '' : val,
+                                    isCustomManager: val === '__CUSTOM__',
                                     value: '',
-                                    isCustom: true,
-                                    address: emptyWaypointAddress,
-                                    phone: emptyWaypointPhone,
-                                    manager: emptyWaypointManager,
-                                    isCustomManager: isCustomEmptyWaypointManager,
+                                    isCustom: false,
                                   },
                                 ]);
-                              } else {
+                              }}
+                              className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                            >
+                              <option value="-">없음 (-)</option>
+                              {effectiveSiteManagers.map((person) => (
+                                <option key={person} value={person}>
+                                  {person}
+                                </option>
+                              ))}
+                              <option value="__CUSTOM__">직접입력</option>
+                            </select>
+                          </div>
+                          <div>
+                            <span className="block text-[11px] text-slate-500 mb-1">업체명/주소</span>
+                            <select
+                              aria-label="경유지 업체명/주소"
+                              value="-"
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === '-') return;
                                 setWaypointItems([
                                   {
-                                    value: val,
-                                    isCustom: false,
-                                    address: emptyWaypointAddress,
-                                    phone: emptyWaypointPhone,
-                                    manager: emptyWaypointManager,
-                                    isCustomManager: isCustomEmptyWaypointManager,
+                                    manager: '',
+                                    isCustomManager: false,
+                                    value: val === '__CUSTOM__' ? '' : val,
+                                    isCustom: val === '__CUSTOM__',
                                   },
                                 ]);
-                              }
-                              setEmptyWaypointAddress('');
-                              setEmptyWaypointPhone('');
-                              setEmptyWaypointManager('');
-                              setIsCustomEmptyWaypointManager(false);
-                            }}
-                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                          >
-                            <option value="-">없음 (-)</option>
-                            {effectiveLocations.map((loc) => (
-                              <option key={loc} value={loc}>
-                                {loc}
-                              </option>
-                            ))}
-                            <option value="__CUSTOM__">직접입력</option>
-                          </select>
-                          <div className="mt-1.5 space-y-1.5">
-                            <input
-                              type="text"
-                              value={emptyWaypointAddress}
-                              onChange={(e) => setEmptyWaypointAddress(e.target.value)}
-                              placeholder="경유지 주소 입력"
-                              aria-label="경유지 주소"
-                              className="w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-blue-800"
-                            />
+                              }}
+                              className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                            >
+                              <option value="-">없음 (-)</option>
+                              {effectiveLocations.map((loc) => (
+                                <option key={loc} value={loc}>
+                                  {loc}
+                                </option>
+                              ))}
+                              <option value="__CUSTOM__">직접입력</option>
+                            </select>
                           </div>
-                        </>
+                        </div>
                       ) : (
                         <div className="space-y-2.5">
                           {waypointItems.map((wp, idx) => (
                             <div key={idx} className="space-y-1.5">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-start gap-2">
                                 {waypointItems.length > 1 && (
-                                  <span className="text-[11px] font-mono-tabular font-semibold text-slate-500 w-4 shrink-0 text-center">
+                                  <span className="text-[11px] font-mono-tabular font-semibold text-slate-500 w-4 shrink-0 text-center pt-7">
                                     {idx + 1}
                                   </span>
                                 )}
-                                <select
-                                  value={wp.isCustom ? '__CUSTOM__' : wp.value}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setWaypointItems((prev) =>
-                                      prev.map((item, i) => {
-                                        if (i !== idx) return item;
-                                        if (val === '__CUSTOM__') {
-                                          return {
-                                            ...item,
-                                            value: effectiveLocations.includes(item.value)
-                                              ? ''
-                                              : item.value,
-                                            isCustom: true,
-                                          };
-                                        }
-                                        return { ...item, value: val, isCustom: false };
-                                      })
-                                    );
-                                  }}
-                                  className="flex-1 min-w-0 h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                                >
-                                  <option value="">경유지 선택</option>
-                                  {effectiveLocations.map((loc) => (
-                                    <option key={loc} value={loc}>
-                                      {loc}
-                                    </option>
-                                  ))}
-                                  <option value="__CUSTOM__">직접입력</option>
-                                </select>
+                                <div className="flex-1 min-w-0 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  <div>
+                                    <span className="block text-[11px] text-slate-500 mb-1">담당자 이름/전화번호</span>
+                                    <select
+                                      aria-label={`경유지 ${idx + 1} 담당자 이름/전화번호`}
+                                      value={wp.isCustomManager ? '__CUSTOM__' : wp.manager}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setWaypointItems((prev) =>
+                                          prev.map((item, i) => {
+                                            if (i !== idx) return item;
+                                            if (val === '__CUSTOM__') {
+                                              return {
+                                                ...item,
+                                                manager: effectiveSiteManagers.includes(item.manager)
+                                                  ? ''
+                                                  : item.manager,
+                                                isCustomManager: true,
+                                              };
+                                            }
+                                            return { ...item, manager: val, isCustomManager: false };
+                                          })
+                                        );
+                                      }}
+                                      className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                                    >
+                                      <option value="">담당자 이름/전화번호 선택</option>
+                                      {effectiveSiteManagers.map((person) => (
+                                        <option key={person} value={person}>
+                                          {person}
+                                        </option>
+                                      ))}
+                                      <option value="__CUSTOM__">직접입력</option>
+                                    </select>
+                                    {wp.isCustomManager && (
+                                      <input
+                                        type="text"
+                                        value={wp.manager}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setWaypointItems((prev) =>
+                                            prev.map((item, i) =>
+                                              i === idx ? { ...item, manager: val } : item
+                                            )
+                                          );
+                                        }}
+                                        placeholder={`경유지 ${idx + 1} 담당자 이름/전화번호 입력`}
+                                        className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                                      />
+                                    )}
+                                  </div>
+                                  <div>
+                                    <span className="block text-[11px] text-slate-500 mb-1">업체명/주소</span>
+                                    <select
+                                      aria-label={`경유지 ${idx + 1} 업체명/주소`}
+                                      value={wp.isCustom ? '__CUSTOM__' : wp.value}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setWaypointItems((prev) =>
+                                          prev.map((item, i) => {
+                                            if (i !== idx) return item;
+                                            if (val === '__CUSTOM__') {
+                                              return {
+                                                ...item,
+                                                value: effectiveLocations.includes(item.value)
+                                                  ? ''
+                                                  : item.value,
+                                                isCustom: true,
+                                              };
+                                            }
+                                            return { ...item, value: val, isCustom: false };
+                                          })
+                                        );
+                                      }}
+                                      className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                                    >
+                                      <option value="">업체명/주소 선택</option>
+                                      {effectiveLocations.map((loc) => (
+                                        <option key={loc} value={loc}>
+                                          {loc}
+                                        </option>
+                                      ))}
+                                      <option value="__CUSTOM__">직접입력</option>
+                                    </select>
+                                    {wp.isCustom && (
+                                      <input
+                                        type="text"
+                                        list="known-sites-list"
+                                        value={wp.value}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setWaypointItems((prev) =>
+                                            prev.map((item, i) =>
+                                              i === idx ? { ...item, value: val } : item
+                                            )
+                                          );
+                                        }}
+                                        placeholder={`경유지 ${idx + 1} 업체명/주소 입력`}
+                                        className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                                      />
+                                    )}
+                                  </div>
+                                </div>
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -2262,47 +1707,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                   }
                                   title="경유지 삭제"
                                   aria-label={`경유지 ${idx + 1} 삭제`}
-                                  className="h-9 px-2 text-slate-400 hover:text-red-600 hover:bg-red-50 border border-slate-200 rounded-md transition-colors shrink-0"
+                                  className="mt-5 h-9 px-2 text-slate-400 hover:text-red-600 hover:bg-red-50 border border-slate-200 rounded-md transition-colors shrink-0"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
-                              {wp.isCustom && (
-                                <input
-                                  type="text"
-                                  list="known-sites-list"
-                                  value={wp.value}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setWaypointItems((prev) =>
-                                      prev.map((item, i) =>
-                                        i === idx ? { ...item, value: val } : item
-                                      )
-                                    );
-                                  }}
-                                  placeholder={`경유지 ${idx + 1} 업체명 입력`}
-                                  className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                                />
-                              )}
-                              <input
-                                type="text"
-                                value={wp.address}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setWaypointItems((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx ? { ...item, address: val } : item
-                                    )
-                                  );
-                                }}
-                                placeholder={
-                                  waypointItems.length > 1
-                                    ? `경유지 ${idx + 1} 주소 입력`
-                                    : '경유지 주소 입력'
-                                }
-                                aria-label={`경유지 ${idx + 1} 주소`}
-                                className="w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-blue-800"
-                              />
                             </div>
                           ))}
                         </div>
@@ -2310,51 +1719,84 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">도착지 *</label>
-                      <select
-                        required={!isCustomDestination}
-                        value={isCustomDestination ? '__CUSTOM__' : destination}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val === '__CUSTOM__') {
-                            setIsCustomDestination(true);
-                            if (effectiveLocations.includes(destination)) {
-                              setDestination('');
-                            }
-                          } else {
-                            setIsCustomDestination(false);
-                            setDestination(val);
-                          }
-                        }}
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                      >
-                        <option value="">도착지 선택</option>
-                        {effectiveLocations.map((loc) => (
-                          <option key={loc} value={loc}>
-                            {loc}
-                          </option>
-                        ))}
-                        <option value="__CUSTOM__">직접입력</option>
-                      </select>
-                      {isCustomDestination && (
-                        <input
-                          type="text"
-                          required
-                          list="known-sites-list"
-                          value={destination}
-                          onChange={(e) => setDestination(e.target.value)}
-                          placeholder="도착지 업체명 입력"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                        />
-                      )}
-                      <div className="mt-1.5 space-y-1.5">
-                        <input
-                          type="text"
-                          value={destinationAddress}
-                          onChange={(e) => setDestinationAddress(e.target.value)}
-                          placeholder="도착지 주소 입력"
-                          aria-label="도착지 주소"
-                          className="w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-blue-800"
-                        />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <span className="block text-[11px] text-slate-500 mb-1">담당자 이름/전화번호</span>
+                          <select
+                            aria-label="도착지 담당자 이름/전화번호"
+                            value={isCustomDestinationManager ? '__CUSTOM__' : destinationManager}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__CUSTOM__') {
+                                setIsCustomDestinationManager(true);
+                                if (effectiveSiteManagers.includes(destinationManager)) {
+                                  setDestinationManager('');
+                                }
+                              } else {
+                                setIsCustomDestinationManager(false);
+                                setDestinationManager(val);
+                              }
+                            }}
+                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                          >
+                            <option value="">담당자 이름/전화번호 선택</option>
+                            {effectiveSiteManagers.map((person) => (
+                              <option key={person} value={person}>
+                                {person}
+                              </option>
+                            ))}
+                            <option value="__CUSTOM__">직접입력</option>
+                          </select>
+                          {isCustomDestinationManager && (
+                            <input
+                              type="text"
+                              value={destinationManager}
+                              onChange={(e) => setDestinationManager(e.target.value)}
+                              placeholder="예: 홍길동 / 010-1234-5678"
+                              className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                            />
+                          )}
+                        </div>
+                        <div>
+                          <span className="block text-[11px] text-slate-500 mb-1">업체명/주소 *</span>
+                          <select
+                            aria-label="도착지 업체명/주소"
+                            required={!isCustomDestination}
+                            value={isCustomDestination ? '__CUSTOM__' : destination}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__CUSTOM__') {
+                                setIsCustomDestination(true);
+                                if (effectiveLocations.includes(destination)) {
+                                  setDestination('');
+                                }
+                              } else {
+                                setIsCustomDestination(false);
+                                setDestination(val);
+                              }
+                            }}
+                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                          >
+                            <option value="">업체명/주소 선택</option>
+                            {effectiveLocations.map((loc) => (
+                              <option key={loc} value={loc}>
+                                {loc}
+                              </option>
+                            ))}
+                            <option value="__CUSTOM__">직접입력</option>
+                          </select>
+                          {isCustomDestination && (
+                            <input
+                              type="text"
+                              required
+                              list="known-sites-list"
+                              value={destination}
+                              onChange={(e) => setDestination(e.target.value)}
+                              placeholder="도착지 업체명/주소 입력"
+                              className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                            />
+                          )}
+                        </div>
                       </div>
                     </div>
                     <datalist id="known-sites-list">
@@ -2364,104 +1806,205 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                     </datalist>
                   </div>
 
-                  {showLocationManager && (
+                  {showSiteManagerPanel && (
                     <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-blue-950">
-                          출발지·경유지·도착지 공통 거점 관리 (추가 · 수정 · 삭제)
+                          담당자 이름/전화번호 관리 (출발·경유·도착 공통)
                         </span>
                         <span className="text-[11px] text-slate-500">출발·경유·도착지 동시 반영</span>
                       </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={newLocationInput}
-                          onChange={(e) => setNewLocationInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void handleAddLocationPreset();
-                            }
-                          }}
-                          placeholder="새 거점/업체명 입력 (예: 평택공장, 화성센터)"
-                          className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleAddLocationPreset()}
-                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          추가
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto">
-                        {effectiveLocations.map((loc, idx) => (
-                          <div
-                            key={`${loc}-${idx}`}
-                            className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={newSiteManagerInput}
+                            onChange={(e) => setNewSiteManagerInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleAddSiteManagerPreset();
+                              }
+                            }}
+                            placeholder="예: 홍길동 / 010-1234-5678"
+                            className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleAddSiteManagerPreset()}
+                            className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
                           >
-                            {editingLocIdx === idx ? (
-                              <>
-                                <input
-                                  type="text"
-                                  value={editingLocValue}
-                                  onChange={(e) => setEditingLocValue(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      void handleSaveEditedLocationPreset(idx);
-                                    }
-                                  }}
-                                  className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => void handleSaveEditedLocationPreset(idx)}
-                                  className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
-                                >
-                                  저장
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingLocIdx(null);
-                                    setEditingLocValue('');
-                                  }}
-                                  className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
-                                >
-                                  취소
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <span className="truncate text-slate-800 font-medium">{loc}</span>
-                                <div className="flex items-center gap-1 shrink-0">
+                            <Plus className="w-3.5 h-3.5" />
+                            추가
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto">
+                          {effectiveSiteManagers.map((mgr, idx) => (
+                            <div
+                              key={`${mgr}-${idx}`}
+                              className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                            >
+                              {editingSiteMgrIdx === idx ? (
+                                <>
+                                  <input
+                                    type="text"
+                                    value={editingSiteMgrValue}
+                                    onChange={(e) => setEditingSiteMgrValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        void handleSaveEditedSiteManagerPreset(idx);
+                                      }
+                                    }}
+                                    className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveEditedSiteManagerPreset(idx)}
+                                    className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                                  >
+                                    저장
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setEditingLocIdx(idx);
-                                      setEditingLocValue(loc);
+                                      setEditingSiteMgrIdx(null);
+                                      setEditingSiteMgrValue('');
                                     }}
-                                    title="수정"
-                                    className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
+                                    className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
                                   >
-                                    <Pencil className="w-3.5 h-3.5" />
+                                    취소
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="truncate text-slate-800 font-medium">{mgr}</span>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingSiteMgrIdx(idx);
+                                        setEditingSiteMgrValue(mgr);
+                                      }}
+                                      title="수정"
+                                      className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteSiteManagerPreset(idx)}
+                                      title="삭제"
+                                      className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                    </div>
+                  )}
+
+                  {showLocationPanel && (
+                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-blue-950">
+                          업체명/주소 관리 (출발·경유·도착 공통)
+                        </span>
+                        <span className="text-[11px] text-slate-500">출발·경유·도착지 동시 반영</span>
+                      </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={newLocationInput}
+                            onChange={(e) => setNewLocationInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleAddLocationPreset();
+                              }
+                            }}
+                            placeholder="예: 업체명 / 주소 입력"
+                            className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleAddLocationPreset()}
+                            className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            추가
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto">
+                          {effectiveLocations.map((loc, idx) => (
+                            <div
+                              key={`${loc}-${idx}`}
+                              className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                            >
+                              {editingLocIdx === idx ? (
+                                <>
+                                  <input
+                                    type="text"
+                                    value={editingLocValue}
+                                    onChange={(e) => setEditingLocValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        void handleSaveEditedLocationPreset(idx);
+                                      }
+                                    }}
+                                    className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveEditedLocationPreset(idx)}
+                                    className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                                  >
+                                    저장
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => void handleDeleteLocationPreset(idx)}
-                                    title="삭제"
-                                    className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                                    onClick={() => {
+                                      setEditingLocIdx(null);
+                                      setEditingLocValue('');
+                                    }}
+                                    className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    취소
                                   </button>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="truncate text-slate-800 font-medium">{loc}</span>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingLocIdx(idx);
+                                        setEditingLocValue(loc);
+                                      }}
+                                      title="수정"
+                                      className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteLocationPreset(idx)}
+                                      title="삭제"
+                                      className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                     </div>
                   )}
                 </div>
@@ -2717,7 +2260,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                       >
                         {effectiveTonnages.map((t) => (
                           <option key={t} value={t}>
-                            {t}
+                            {t === '5톤' ? '5톤 (표준)' : t}
                           </option>
                         ))}
                         <option value="__CUSTOM__">직접입력</option>
@@ -2795,30 +2338,39 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                       <label className="block text-xs font-medium text-slate-700 mb-1">
                         확정 톤수 (배차담당)
                       </label>
-                      <div className="flex gap-1.5">
+                      <select
+                        value={isCustomConfirmedTonnage ? '__CUSTOM__' : confirmedTonnage}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === '__CUSTOM__') {
+                            setIsCustomConfirmedTonnage(true);
+                            if (confirmedTonnage === '검증대기' || effectiveTonnages.includes(confirmedTonnage)) {
+                              setConfirmedTonnage('');
+                            }
+                          } else {
+                            setIsCustomConfirmedTonnage(false);
+                            setConfirmedTonnage(val);
+                          }
+                        }}
+                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                      >
+                        <option value="검증대기">검증대기</option>
+                        {effectiveTonnages.map((t) => (
+                          <option key={t} value={t}>
+                            {t === '5톤' ? '5톤 (표준)' : t}
+                          </option>
+                        ))}
+                        <option value="__CUSTOM__">직접입력</option>
+                      </select>
+                      {isCustomConfirmedTonnage && (
                         <input
                           type="text"
                           value={confirmedTonnage}
                           onChange={(e) => setConfirmedTonnage(e.target.value)}
                           placeholder="예: 3.5톤 윙 / 합차(NO.1)"
-                          className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
                         />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmedTonnage(
-                              formatShortTonnage(
-                                recommendation.recommendedTonnage,
-                                recommendation.suggestedBodyType
-                              )
-                            )
-                          }
-                          title="권장 톤수·차종 즉시 적용"
-                          className="px-2.5 h-9 text-xs font-medium rounded border border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100 whitespace-nowrap shrink-0"
-                        >
-                          권장적용
-                        </button>
-                      </div>
+                      )}
                     </div>
                   </div>
 
@@ -2826,9 +2378,9 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                     <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-blue-950">
-                          요청 톤수 항목 관리 (추가 · 수정 · 삭제)
+                          요청 · 확정 톤수 공통 항목 관리 (추가 · 수정 · 삭제)
                         </span>
-                        <span className="text-[11px] text-slate-500">저장 시 전체 기기 공통 적용</span>
+                        <span className="text-[11px] text-slate-500">요청 톤수 · 확정 톤수 동시 반영 (전체 기기 공통)</span>
                       </div>
                       <div className="flex gap-2">
                         <input
@@ -3164,91 +2716,17 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={hasJig}
-                        onChange={(e) => setHasJig(e.target.checked)}
-                        className="rounded border-slate-300 text-blue-900 focus:ring-blue-800"
-                      />
-                      설비·용접지그 적재 포함
-                    </label>
-                  </div>
-
-                  {hasJig && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-200">
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">장 (L mm)</label>
-                        <input
-                          type="number"
-                          min={100}
-                          step={50}
-                          value={jigLength}
-                          onChange={(e) => setJigLength(Number(e.target.value))}
-                          className="w-full h-8 px-2 text-xs font-mono-tabular text-right rounded border border-slate-300 bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">폭 (W mm)</label>
-                        <input
-                          type="number"
-                          min={100}
-                          step={50}
-                          value={jigWidth}
-                          onChange={(e) => setJigWidth(Number(e.target.value))}
-                          className="w-full h-8 px-2 text-xs font-mono-tabular text-right rounded border border-slate-300 bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">고 (H mm)</label>
-                        <input
-                          type="number"
-                          min={100}
-                          step={50}
-                          value={jigHeight}
-                          onChange={(e) => setJigHeight(Number(e.target.value))}
-                          className="w-full h-8 px-2 text-xs font-mono-tabular text-right rounded border border-slate-300 bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">수량 (대)</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={5}
-                          value={jigQty}
-                          onChange={(e) => setJigQty(Number(e.target.value))}
-                          className="w-full h-8 px-2 text-xs font-mono-tabular text-right rounded border border-slate-300 bg-white"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-4 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-blue-900">
-                      표준 적재 자동 산출 결과
-                    </span>
-                    <span className="text-sm font-bold text-blue-950">
-                      권장: {recommendation.recommendedTonnage} ({recommendation.suggestedBodyType})
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-700 leading-relaxed">{recommendation.reason}</p>
-                  <p className="text-xs text-slate-600">{recommendation.bodyReason}</p>
                 </div>
 
                 <CargoBedVisualizer
                   tonnage={
-                    TONNAGE_ORDER.includes(requestedTonnage as TonnageClass)
-                      ? (requestedTonnage as TonnageClass)
-                      : recommendation.recommendedTonnage
+                    resolveTonnageClass(requestedTonnage) ?? recommendation.recommendedTonnage
                   }
                   pltCount={pltCount}
                   jigSpec={jigSpecString}
                   jigQty={hasJig ? jigQty : 0}
                   totalWeightKg={totalWeightKg}
+                  hideStatusSummary
                 />
 
                 {issues.length > 0 && (
@@ -3268,43 +2746,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                     ))}
                   </div>
                 )}
-
-                {previewOverlaps.length > 0 && (
-                  <div className="rounded-lg border border-amber-300 bg-amber-50/70 p-3.5 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
-                      <GitMerge className="w-4 h-4" />
-                      ±1일 동일·경유 노선 사전 감지 ({previewOverlaps.length}건)
-                    </div>
-                    {previewOverlaps.map((ov) => (
-                      <div key={ov.targetId} className="text-xs text-amber-800">
-                        · {ov.suggestion}
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
-            </div>
-
-            {/* Footer Actions */}
-            <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 text-xs font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors"
-              >
-                취소
-              </button>
-              <button
-                type="submit"
-                disabled={isSaving}
-                className="px-5 py-2 text-xs font-semibold rounded-md bg-blue-900 text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
-              >
-                {isSaving
-                  ? '저장 중...'
-                  : editingEntry
-                    ? '수정 내역 저장'
-                    : '배차 관리대장에 등록'}
-              </button>
             </div>
           </form>
         )}

@@ -36,14 +36,24 @@ export const StandardCriteriaView: React.FC = () => {
               }`}
             >
               <div className="flex items-center justify-between">
-                <span className="text-sm font-bold text-slate-900">{spec.tonnage}</span>
+                <span className="text-sm font-bold text-slate-900">{spec.displayLabel}</span>
                 <span className="font-bold text-blue-900">{spec.maxPltLabel}</span>
               </div>
               <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-600 tabular-nums bg-slate-50 rounded p-2">
                 <div>
-                  <span className="block text-slate-400">내경 (mm)</span>
-                  <span className="font-mono-tabular font-medium text-slate-800">{spec.bedLabel}</span>
+                  <span className="block text-slate-400">길이 (mm)</span>
+                  <span className="font-mono-tabular font-medium text-slate-800">{spec.innerLengthLabel}</span>
                 </div>
+                <div>
+                  <span className="block text-slate-400">폭 (mm)</span>
+                  <span className="font-mono-tabular font-medium text-slate-800">{spec.innerWidthLabel}</span>
+                </div>
+                <div>
+                  <span className="block text-slate-400">높이 (mm)</span>
+                  <span className="font-mono-tabular font-medium text-slate-800">{spec.innerHeightLabel}</span>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 tabular-nums bg-slate-50 rounded p-2">
                 <div>
                   <span className="block text-slate-400">배열</span>
                   <span className="font-mono-tabular font-medium text-slate-800">{spec.arrangement}</span>
@@ -69,8 +79,10 @@ export const StandardCriteriaView: React.FC = () => {
             <thead>
               <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
                 <th className="py-3 px-4 font-bold text-center whitespace-nowrap">차량 톤수</th>
-                <th className="py-3 px-4 font-bold text-center whitespace-nowrap">적재함 내경 (장×폭 mm)</th>
-                <th className="py-3 px-4 font-bold text-center whitespace-nowrap">1100×1100 PLT 최대 적재 수량</th>
+                <th className="py-3 px-4 font-bold text-center whitespace-nowrap">길이 (mm)</th>
+                <th className="py-3 px-4 font-bold text-center whitespace-nowrap">폭 (mm)</th>
+                <th className="py-3 px-4 font-bold text-center whitespace-nowrap">높이 (mm)</th>
+                <th className="py-3 px-4 font-bold text-center whitespace-nowrap">비고 (PLT 기준)</th>
                 <th className="py-3 px-4 font-bold text-center whitespace-nowrap">배열 방식</th>
                 <th className="py-3 px-4 font-bold text-center whitespace-nowrap">권장 허용 중량</th>
                 <th className="py-3 px-4 font-bold whitespace-nowrap">용접지그·설비 적재 기준</th>
@@ -87,10 +99,16 @@ export const StandardCriteriaView: React.FC = () => {
                   }`}
                 >
                   <td className="py-3 px-4 text-center font-bold text-slate-900 whitespace-nowrap">
-                    {spec.tonnage}
+                    {spec.displayLabel}
                   </td>
                   <td className="py-3 px-4 text-center font-mono-tabular text-slate-700 whitespace-nowrap">
-                    {spec.bedLabel}
+                    {spec.innerLengthLabel}
+                  </td>
+                  <td className="py-3 px-4 text-center font-mono-tabular text-slate-700 whitespace-nowrap">
+                    {spec.innerWidthLabel}
+                  </td>
+                  <td className="py-3 px-4 text-center font-mono-tabular font-medium text-blue-900 whitespace-nowrap">
+                    {spec.innerHeightLabel}
                   </td>
                   <td className="py-3 px-4 text-center font-bold text-blue-900 whitespace-nowrap">
                     {spec.maxPltLabel}
@@ -228,7 +246,7 @@ export const StandardCriteriaView: React.FC = () => {
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                   >
-                    {t}
+                    {t === '5톤' ? '5톤 (표준)' : t}
                   </button>
                 ))}
                 <button

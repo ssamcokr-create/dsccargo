@@ -158,6 +158,20 @@ export function renumberDispatchesByMonth(entries: DispatchEntry[]): DispatchEnt
   });
 }
 
+export function resolveTonnageClass(raw: string): TonnageClass | null {
+  const normalized = (raw || '').trim();
+  if (!normalized) return null;
+  if (normalized === '1톤') return '1톤';
+  if (normalized === '2.5톤') return '2.5톤';
+  if (normalized === '3.5톤') return '3.5톤';
+  if (normalized === '5톤' || normalized === '5톤 (표준)' || normalized === '5톤 표준') return '5톤';
+  if (normalized === '5톤 장축' || normalized === '5톤 축/플러스' || normalized === '5톤 플러스') {
+    return '5톤 장축';
+  }
+  if (normalized === '11톤') return '11톤';
+  return null;
+}
+
 export function calculateRecommendedTonnage(
   pltCount: number,
   jigSpec: string,
@@ -182,20 +196,26 @@ export function calculateRecommendedTonnage(
   }
 
   // Evaluate smallest sufficient tonnage based on Standard Loading Table
-  let recommended: TonnageClass = '5톤 축/플러스';
+  let recommended: TonnageClass = '11톤';
   let exceedsMaxSpec = false;
   let reason = '';
 
   const fits1t =
     totalWeightKg <= 1000 &&
     ((!jig && pltCount <= 2) ||
-      (jig !== null && effectiveJigQty === 1 && pltCount === 0 && jig.length <= 2500 && jig.width <= 1400));
+      (jig !== null &&
+        effectiveJigQty === 1 &&
+        pltCount === 0 &&
+        jig.length <= 2500 &&
+        jig.width <= 1400 &&
+        jig.height <= 1800));
 
   const fits2_5t =
     totalWeightKg <= 2500 &&
     ((!jig && pltCount <= 3) ||
       (jig !== null &&
         effectiveJigQty === 1 &&
+        jig.height <= 2000 &&
         ((pltCount === 0 && jig.length <= 3000 && jig.width <= 1550) ||
           (pltCount <= 1 && jig.length <= 2500 && jig.width <= 1400))));
 
@@ -204,17 +224,18 @@ export function calculateRecommendedTonnage(
     ((!jig && pltCount <= 4) ||
       (jig !== null &&
         effectiveJigQty === 1 &&
+        jig.height <= 2000 &&
         ((pltCount === 0 && jig.length <= 4400 && jig.width <= 1900) ||
           (pltCount <= 2 &&
             jig.length <= 3000 &&
             jig.width <= 1600 &&
             jig.length + pltCount * 1100 <= 4600))));
 
-  // 5-ton allows 2-row parallel loading (width 2350mm >= 2200mm)
+  // 5-ton allows 2-row parallel loading (width 2300~2340mm >= 2200mm, height 2200~2300mm)
   const canFit5tMixed = (() => {
     if (totalWeightKg > 5000) return false;
     if (!jig) return pltCount <= 10;
-    if (jig.width > 2150) return false;
+    if (jig.width > 2150 || jig.height > 2300) return false;
     if (effectiveJigQty === 1) {
       const remLen = 6000 - jig.length;
       if (remLen < 0) return false;
@@ -223,18 +244,31 @@ export function calculateRecommendedTonnage(
       return pltCount <= baysBehind + baysBeside;
     }
     if (effectiveJigQty === 2 && pltCount === 0) {
-      // 2 large jigs side-by-side or end-to-end
       return jig.length * 2 <= 6000 || (jig.width * 2 <= 2200 && jig.length <= 6000);
     }
     return false;
   })();
 
-  const canFit5tPlusMixed = (() => {
+  // 5-ton long body (7,300~8,000 × 2,300 × 2,200~2,400 mm)
+  const canFit5tLongMixed = (() => {
     if (totalWeightKg > 8000) return false;
     if (!jig) return pltCount <= 14;
-    if (jig.width > 2200) return false;
+    if (jig.width > 2200 || jig.height > 2400) return false;
     const totalJigLen = jig.length * effectiveJigQty;
-    const remLen = 8200 - totalJigLen;
+    const remLen = 7800 - totalJigLen;
+    if (remLen < 0) return false;
+    const baysBehind = Math.floor(remLen / 1100) * 2;
+    const baysBeside = jig.width <= 1150 ? Math.floor(totalJigLen / 1100) : 0;
+    return pltCount <= baysBehind + baysBeside;
+  })();
+
+  // 11-ton (9,000~9,100 × 2,350~2,400 × 2,400~2,500 mm, up to ~16 PLT)
+  const canFit11tMixed = (() => {
+    if (totalWeightKg > 11000) return false;
+    if (!jig) return pltCount <= 16;
+    if (jig.width > 2300 || jig.height > 2500) return false;
+    const totalJigLen = jig.length * effectiveJigQty;
+    const remLen = 8900 - totalJigLen;
     if (remLen < 0) return false;
     const baysBehind = Math.floor(remLen / 1100) * 2;
     const baysBeside = jig.width <= 1150 ? Math.floor(totalJigLen / 1100) : 0;
@@ -244,30 +278,33 @@ export function calculateRecommendedTonnage(
   if (fits1t) {
     recommended = '1톤';
     reason = jig
-      ? `소형 지그(${jig.length}×${jig.width}mm) 및 중량 ${totalWeightKg.toLocaleString()}kg → 1톤(2,800×1,600) 적정`
-      : `1100각 ${pltCount}PLT, 중량 ${totalWeightKg.toLocaleString()}kg → 1톤(최대 2PLT·1.0t) 적정`;
+      ? `소형 지그(${jig.length}×${jig.width}×${jig.height}mm) 및 중량 ${totalWeightKg.toLocaleString()}kg → 1톤(2,700~3,100×1,600×1,600~1,800) 적정`
+      : `1100각 ${pltCount}PLT, 중량 ${totalWeightKg.toLocaleString()}kg → 1톤(약 2PLT·1.0t) 적정`;
   } else if (fits2_5t) {
     recommended = '2.5톤';
     reason = jig
-      ? `지그(${jig.length}×${jig.width}mm)${pltCount > 0 ? `+${pltCount}PLT` : ''} 및 ${totalWeightKg.toLocaleString()}kg → 2.5톤(4,300×1,900) 적정`
-      : `1100각 ${pltCount}PLT, 중량 ${totalWeightKg.toLocaleString()}kg → 2.5톤(최대 3PLT·2.5t) 적정`;
+      ? `지그(${jig.length}×${jig.width}×${jig.height}mm)${pltCount > 0 ? `+${pltCount}PLT` : ''} 및 ${totalWeightKg.toLocaleString()}kg → 2.5톤(4,300×1,800×1,800~2,000) 적정`
+      : `1100각 ${pltCount}PLT, 중량 ${totalWeightKg.toLocaleString()}kg → 2.5톤(약 3~4PLT·2.5t) 적정`;
   } else if (fits3_5t) {
     recommended = '3.5톤';
     reason = jig
-      ? `지그(${jig.length}×${jig.width}mm)${pltCount > 0 ? `+${pltCount}PLT 혼적` : ''} 및 ${totalWeightKg.toLocaleString()}kg → 3.5톤(4,800×2,100) 적정`
-      : `1100각 ${pltCount}PLT, 중량 ${totalWeightKg.toLocaleString()}kg → 3.5톤(최대 4PLT·3.5t) 적정`;
+      ? `지그(${jig.length}×${jig.width}×${jig.height}mm)${pltCount > 0 ? `+${pltCount}PLT 혼적` : ''} 및 ${totalWeightKg.toLocaleString()}kg → 3.5톤(4,600~5,000×2,050~2,100×1,800~2,000) 적정`
+      : `1100각 ${pltCount}PLT, 중량 ${totalWeightKg.toLocaleString()}kg → 3.5톤(약 4PLT·3.5t) 적정`;
   } else if (canFit5tMixed) {
     recommended = '5톤';
     reason = jig
-      ? `지그 ${effectiveJigQty}대+혼적 ${pltCount}PLT, ${totalWeightKg.toLocaleString()}kg → 5톤(2열 병렬 적재) 적정`
-      : `1100각 ${pltCount}PLT(2열×5매 구간), ${totalWeightKg.toLocaleString()}kg → 5톤 적정`;
-  } else if (canFit5tPlusMixed) {
-    recommended = '5톤 축/플러스';
-    reason = `대량 물량(${pltCount}PLT${jig ? ` + 지그 ${effectiveJigQty}대` : ''}, ${totalWeightKg.toLocaleString()}kg) → 5톤 축/플러스(최대 14PLT·8.0t) 필요`;
+      ? `지그 ${effectiveJigQty}대+혼적 ${pltCount}PLT, ${totalWeightKg.toLocaleString()}kg → 5톤(6,200×2,300~2,340×2,200~2,300) 적정`
+      : `1100각 ${pltCount}PLT(약 10PLT 구간), ${totalWeightKg.toLocaleString()}kg → 5톤 적정`;
+  } else if (canFit5tLongMixed) {
+    recommended = '5톤 장축';
+    reason = `장축·대량 물량(${pltCount}PLT${jig ? ` + 지그 ${effectiveJigQty}대` : ''}, ${totalWeightKg.toLocaleString()}kg) → 5톤 장축(플러스/축차, 7,300~8,000×2,300×2,200~2,400) 필요`;
+  } else if (canFit11tMixed) {
+    recommended = '11톤';
+    reason = `대형·다량 물량(${pltCount}PLT${jig ? ` + 지그 ${effectiveJigQty}대` : ''}, ${totalWeightKg.toLocaleString()}kg) → 11톤(9,000~9,100×2,350~2,400×2,400~2,500) 필요`;
   } else {
-    recommended = '5톤 축/플러스';
+    recommended = '11톤';
     exceedsMaxSpec = true;
-    reason = `단일 차량 표준 허용치(14PLT / 8,000kg / 폭 2,200mm) 초과 → 차량 분할 또는 특수차 검토 필요`;
+    reason = `단일 차량 표준 허용치(16PLT / 11,000kg / 폭 2,300mm / 높이 2,500mm) 초과 → 차량 분할 또는 특수차 검토 필요`;
   }
 
   return {
@@ -302,7 +339,8 @@ export function validateDispatchRequest(entry: {
   );
 
   const issues: ValidationIssue[] = [];
-  const reqIdx = TONNAGE_ORDER.indexOf(entry.requestedTonnage as TonnageClass);
+  const resolvedReq = resolveTonnageClass(entry.requestedTonnage);
+  const reqIdx = resolvedReq ? TONNAGE_ORDER.indexOf(resolvedReq) : -1;
   const recIdx = TONNAGE_ORDER.indexOf(recommendation.recommendedTonnage);
   const hasJig = parseJigDimensions(entry.jigSpec) !== null;
 
@@ -600,7 +638,8 @@ export function parseKakaoRequestText(raw: string): Partial<DispatchEntry> {
   const line8 = getAfterColon(/^8\)/);
   let requestedBodyType: BodyType = /윙/.test(line8) ? '윙바디' : '카고';
   let requestedTonnage: TonnageClass = '1톤';
-  if (/축|플러스/.test(line8)) requestedTonnage = '5톤 축/플러스';
+  if (/11\s*톤/.test(line8)) requestedTonnage = '11톤';
+  else if (/장축|축|플러스/.test(line8)) requestedTonnage = '5톤 장축';
   else if (/5\s*톤/.test(line8)) requestedTonnage = '5톤';
   else if (/3\.5\s*톤/.test(line8)) requestedTonnage = '3.5톤';
   else if (/2\.5\s*톤/.test(line8)) requestedTonnage = '2.5톤';
@@ -811,6 +850,7 @@ export function exportDispatchesToCsv(
   URL.revokeObjectURL(url);
 }
 
-export function getSpecForTonnage(tonnage: TonnageClass) {
-  return VEHICLE_SPECS.find((s) => s.tonnage === tonnage) || VEHICLE_SPECS[0];
+export function getSpecForTonnage(tonnage: string) {
+  const resolved = resolveTonnageClass(tonnage);
+  return VEHICLE_SPECS.find((s) => s.tonnage === resolved) || VEHICLE_SPECS[0];
 }

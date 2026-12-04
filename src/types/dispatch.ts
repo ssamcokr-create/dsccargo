@@ -1,4 +1,4 @@
-export type TonnageClass = '1톤' | '2.5톤' | '3.5톤' | '5톤' | '5톤 축/플러스';
+export type TonnageClass = '1톤' | '2.5톤' | '3.5톤' | '5톤' | '5톤 장축' | '11톤';
 
 export type BodyType = '카고' | '윙바디';
 
@@ -14,9 +14,14 @@ export interface JigDimensions {
 
 export interface VehicleSpec {
   tonnage: TonnageClass;
+  displayLabel: string;
   innerLengthMm: number;
   innerLengthLabel: string;
   innerWidthMm: number;
+  innerWidthLabel: string;
+  innerHeightMm: number;
+  innerHeightMaxMm: number;
+  innerHeightLabel: string;
   bedLabel: string;
   maxPltMin: number;
   maxPltMax: number;

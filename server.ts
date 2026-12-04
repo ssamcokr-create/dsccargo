@@ -239,31 +239,68 @@ const INITIAL_DISPATCHES: DispatchRecord[] = [
   },
 ];
 
-const DEFAULT_CATEGORIES = ['부품', '용접지그', '혼적', '설비', '기타'];
-const DEFAULT_TONNAGES = ['1톤', '2.5톤', '3.5톤', '5톤', '5톤 축/플러스'];
-const DEFAULT_BODY_TYPES = ['카고', '윙바디'];
+const DEFAULT_CATEGORIES = ['부품', '용접지그', '용접부스', '조립설비', '기타'];
+const DEFAULT_TONNAGES = ['1톤', '2.5톤', '3.5톤', '5톤', '5톤 장축', '11톤'];
+const DEFAULT_BODY_TYPES = ['윙바디', '카고'];
 const DEFAULT_NOTES_LABEL = '비고 (절감사유 / 특이사항)';
 const DEFAULT_ITEM_NAME_LABEL = '사용내역 (품명)';
 
 const DEFAULT_REQUESTERS = [
-  '이찬호 매니저',
-  '김민수 책임',
-  '박준영 매니저',
-  '최지훈 선임',
+  '김용범책임',
+  '박수철책임',
+  '이재준책임',
+  '한재철책임',
+  '이찬호매니저',
+  '지승환매니저',
+  '이만수책임',
+  '신진호매니저',
+  '박한샘책임',
+  '오지운매니저',
 ];
 
-const DEFAULT_SITE_MANAGERS = ['김담당', '박담당', '이담당', '최담당'];
+const DEFAULT_SITE_MANAGERS = [
+  '김용범책임 / 010-9334-0807',
+  '박수철책임 / 010-3504-7279',
+  '이재준책임 / 010-5098-1632',
+  '한재철책임 / 010-8349-5006',
+  '이찬호 / 010-5160-5033',
+  '지승환 / 010-4196-6231',
+  '이만수책임/ 010-9961-2435',
+  '신진호매니저 / 010-9985-2189',
+  '박한샘책임 / 010-4991-2228',
+  '오지운매니저 / 010-3084-7851',
+  '여상활이사(웰픽스) / 010-5005-7343',
+  '양승화 매니저 010-4947-4853',
+  '박장근과장(강산)/  010-7739-1530',
+  '정철 대표 / 010-6515-7258',
+  '이경민과장(누리) / 010-9353-7699',
+  '김홍기책임(NKS) / 010-7120-0573',
+  '이대진과장(미래테크) / 010 2679 8238',
+  '김나휘사원(지성솔루션) / 010-8382-0399',
+  '조현아과장(삼진포장) / 010-2207-4613',
+  '김영우차장(아자텍) / 010-2313-2392',
+  '백승우차장(웰픽스) / 010-8728-5225',
+  '이상민주임(MDI) / 010-5822-8191',
+  '김주동부사장(우림테크) / 010-2885-0535',
+  '강병화소장(삼진포장) / 010-8875-4094',
+];
 
 const DEFAULT_LOCATIONS = [
-  '다올이엔지',
-  '가장공장',
-  '탑런몰드텍',
-  '아자텍',
-  'NKS',
-  '오산',
-  '구미',
-  '대구',
-  '부산',
+  '다올ENG / 경기도 오산시 가장산업서북로 75',
+  '디에스시동탄 / 동탄산단10길 6',
+  '현대트랜시스 / 경기 화성시 동탄대로24길 11',
+  '웰픽스 / 경북 칠곡군 지천면 신동로6길 29',
+  '강산PNS  / 울산 울주군 언양읍 반천산업로 219-13',
+  'JCT성진 / 경북 경주시 외동읍 석계평리길 28-78',
+  '누리ECS / 대구 달성군 다사읍 세천로1길 181',
+  'NKS / 부산광역시 기장군 정관읍 달산리 1113-3',
+  '미래테크 / 대구 서구 국채보상로3길 34-1',
+  '지성솔루션 / 울산광역시 북구 매곡산업6길  17-1',
+  '삼진포장(경주) / 경주시 천북면 천강로 257-10',
+  '아자텍 / 대구 북구 검단동 1716',
+  '엠디아이테크놀로지 / 울산시 울주군 상북면 길천산업로 105-69',
+  '우림테크 / 대구시 달서구 호산로 14',
+  '삼진포장 (화성) / 경기도 화성시 마도로 613-83',
 ];
 
 // --- SQLite Setup ---
@@ -717,12 +754,13 @@ function getPresets(): AppPresets {
       : DEFAULT_ITEM_NAME_LABEL;
 
   const requesters = readPresetSetting('requester_presets', DEFAULT_REQUESTERS);
+  const siteManagers = readPresetSetting('origin_manager_presets', DEFAULT_SITE_MANAGERS);
 
   return {
     requesters,
-    originManagers: requesters,
-    waypointManagers: requesters,
-    destinationManagers: requesters,
+    originManagers: siteManagers,
+    waypointManagers: siteManagers,
+    destinationManagers: siteManagers,
     locations: readPresetSetting('location_presets', DEFAULT_LOCATIONS),
     categories: readPresetSetting('category_presets', DEFAULT_CATEGORIES),
     tonnages: readPresetSetting('tonnage_presets', DEFAULT_TONNAGES),
@@ -736,9 +774,9 @@ function seedPresetsIfNeeded(): void {
   const now = Date.now();
   const seeds: Array<[string, string]> = [
     ['requester_presets', JSON.stringify(DEFAULT_REQUESTERS)],
-    ['origin_manager_presets', JSON.stringify(DEFAULT_REQUESTERS)],
-    ['waypoint_manager_presets', JSON.stringify(DEFAULT_REQUESTERS)],
-    ['destination_manager_presets', JSON.stringify(DEFAULT_REQUESTERS)],
+    ['origin_manager_presets', JSON.stringify(DEFAULT_SITE_MANAGERS)],
+    ['waypoint_manager_presets', JSON.stringify(DEFAULT_SITE_MANAGERS)],
+    ['destination_manager_presets', JSON.stringify(DEFAULT_SITE_MANAGERS)],
     ['location_presets', JSON.stringify(DEFAULT_LOCATIONS)],
     ['category_presets', JSON.stringify(DEFAULT_CATEGORIES)],
     ['tonnage_presets', JSON.stringify(DEFAULT_TONNAGES)],
@@ -751,6 +789,30 @@ function seedPresetsIfNeeded(): void {
   );
   for (const [k, v] of seeds) {
     stmt.run(k, v, now);
+  }
+
+  // Upgrade untouched legacy tonnage presets to the new standard tonnage list
+  try {
+    const existingRow = db
+      .prepare("SELECT value FROM app_settings WHERE key = 'tonnage_presets'")
+      .get() as { value: string } | undefined;
+    if (existingRow) {
+      const parsed = JSON.parse(existingRow.value);
+      const legacyDefault = ['1톤', '2.5톤', '3.5톤', '5톤', '5톤 축/플러스'];
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === legacyDefault.length &&
+        parsed.every((item, idx) => item === legacyDefault[idx])
+      ) {
+        db.prepare('UPDATE app_settings SET value = ?, updated_at = ? WHERE key = ?').run(
+          JSON.stringify(DEFAULT_TONNAGES),
+          now,
+          'tonnage_presets'
+        );
+      }
+    }
+  } catch {
+    // Ignore invalid JSON in existing settings
   }
 }
 
@@ -1372,7 +1434,7 @@ async function startServer() {
       insertDispatchStmt.run(
         id,
         nextSort + 1,
-        d.dispatchStatus,
+        d.dispatchStatus || '배차대기',
         d.requestDate,
         d.loadingDate,
         d.loadingTime,
@@ -1708,25 +1770,26 @@ async function startServer() {
     const now = Date.now();
     const updated = withTransaction(() => {
       const current = getPresets();
-      const sharedPeopleInput = hasReq
-        ? body.requesters
-        : hasOrigMgr
-          ? body.originManagers
-          : hasWpMgr
-            ? body.waypointManagers
-            : hasDestMgr
-              ? body.destinationManagers
-              : undefined;
-      const hasSharedPeople = sharedPeopleInput !== undefined;
-      const nextSharedPeople = hasSharedPeople
-        ? sanitizePresetList(sharedPeopleInput, current.requesters)
+      const nextRequesters = hasReq
+        ? sanitizePresetList(body.requesters, current.requesters)
         : current.requesters;
+      const siteMgrInput = hasOrigMgr
+        ? body.originManagers
+        : hasWpMgr
+          ? body.waypointManagers
+          : hasDestMgr
+            ? body.destinationManagers
+            : undefined;
+      const hasSiteManagers = siteMgrInput !== undefined;
+      const nextSiteManagers = hasSiteManagers
+        ? sanitizePresetList(siteMgrInput, current.originManagers)
+        : current.originManagers;
 
       const next: AppPresets = {
-        requesters: nextSharedPeople,
-        originManagers: nextSharedPeople,
-        waypointManagers: nextSharedPeople,
-        destinationManagers: nextSharedPeople,
+        requesters: nextRequesters,
+        originManagers: nextSiteManagers,
+        waypointManagers: nextSiteManagers,
+        destinationManagers: nextSiteManagers,
         locations: hasLoc ? sanitizePresetList(body.locations, current.locations) : current.locations,
         categories: hasCat ? sanitizePresetList(body.categories, current.categories) : current.categories,
         tonnages: hasTon ? sanitizePresetList(body.tonnages, current.tonnages) : current.tonnages,
@@ -1742,12 +1805,14 @@ async function startServer() {
       const upsert = db.prepare(
         'INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)'
       );
-      if (hasSharedPeople) {
-        const serializedPeople = JSON.stringify(nextSharedPeople);
-        upsert.run('requester_presets', serializedPeople, now);
-        upsert.run('origin_manager_presets', serializedPeople, now);
-        upsert.run('waypoint_manager_presets', serializedPeople, now);
-        upsert.run('destination_manager_presets', serializedPeople, now);
+      if (hasReq) {
+        upsert.run('requester_presets', JSON.stringify(nextRequesters), now);
+      }
+      if (hasSiteManagers) {
+        const serializedManagers = JSON.stringify(nextSiteManagers);
+        upsert.run('origin_manager_presets', serializedManagers, now);
+        upsert.run('waypoint_manager_presets', serializedManagers, now);
+        upsert.run('destination_manager_presets', serializedManagers, now);
       }
       if (hasLoc) upsert.run('location_presets', JSON.stringify(next.locations), now);
       if (hasCat) upsert.run('category_presets', JSON.stringify(next.categories), now);

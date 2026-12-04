@@ -1,10 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowDownRight,
-  CheckCircle2,
   Edit3,
-  GitMerge,
   MessageSquare,
   Search,
   Trash2,
@@ -12,12 +9,9 @@ import {
 import { TONNAGE_ORDER } from '../data/standards';
 import { DispatchEntry, DispatchStatus, OverlapAnalysis } from '../types/dispatch';
 import {
-  calculateRecommendedTonnage,
-  doesConsolidatedMatchAnchor,
   formatDispatchMonthLabel,
-  formatMonthlyNo,
   formatShortTonnage,
-  getCombinedLoadCheck,
+  resolveTonnageClass,
   validateDispatchRequest,
 } from '../utils/dispatchEngine';
 
@@ -31,7 +25,7 @@ interface DispatchLedgerTableProps {
   onDelete: (id: string) => void;
   onUpdateConfirmedTonnage: (id: string, confirmed: string, noteAppend?: string) => void;
   onUpdateDispatchStatus: (id: string, status: DispatchStatus) => void;
-  onConsolidate: (id: string, anchorEntry: DispatchEntry, combinedNote: string) => void;
+  onConsolidate?: (id: string, anchorEntry: DispatchEntry, combinedNote: string) => void;
   onOpenKakaoCopy: (entry: DispatchEntry) => void;
 }
 
@@ -43,6 +37,11 @@ const DISPATCH_STATUS_BUTTONS: Array<{
   idleClass: string;
 }> = [
   {
+    value: '배차대기',
+    activeClass: 'bg-amber-500 text-white border-amber-500 font-semibold',
+    idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-amber-300 hover:text-amber-700 hover:bg-amber-50',
+  },
+  {
     value: '배차완료',
     activeClass: 'bg-emerald-600 text-white border-emerald-600 font-semibold',
     idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700 hover:bg-emerald-50',
@@ -52,11 +51,6 @@ const DISPATCH_STATUS_BUTTONS: Array<{
     activeClass: 'bg-red-600 text-white border-red-600 font-semibold',
     idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-red-300 hover:text-red-700 hover:bg-red-50',
   },
-  {
-    value: '배차대기',
-    activeClass: 'bg-amber-500 text-white border-amber-500 font-semibold',
-    idleClass: 'bg-white text-slate-600 border-slate-200 hover:border-amber-300 hover:text-amber-700 hover:bg-amber-50',
-  },
 ];
 
 export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
@@ -64,12 +58,11 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
   overlapMap,
   notesLabel = '비고(절감사유/특이사항)',
   itemNameLabel = '사용내역(품명)',
-  categoryOptions = ['부품', '용접지그', '혼적', '설비', '기타'],
+  categoryOptions = ['부품', '용접지그', '용접부스', '조립설비', '기타'],
   onEdit,
   onDelete,
   onUpdateConfirmedTonnage,
   onUpdateDispatchStatus,
-  onConsolidate,
   onOpenKakaoCopy,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -78,13 +71,13 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
   const [itemNameFilter, setItemNameFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('전체');
   const [statusFilter, setStatusFilter] = useState<FilterMode>('all');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const enriched = useMemo(() => {
     return entries.map((entry) => {
       const { recommendation, issues } = validateDispatchRequest(entry);
       const overlap = overlapMap[entry.id] || { status: '정상', candidates: [] };
-      const reqIdx = TONNAGE_ORDER.indexOf(entry.requestedTonnage as (typeof TONNAGE_ORDER)[number]);
+      const resolvedReq = resolveTonnageClass(entry.requestedTonnage);
+      const reqIdx = resolvedReq ? TONNAGE_ORDER.indexOf(resolvedReq) : -1;
       const recIdx = TONNAGE_ORDER.indexOf(recommendation.recommendedTonnage);
       const isOverRequested = reqIdx !== -1 && reqIdx > recIdx && !entry.confirmedTonnage.startsWith('합차');
       const needsReview =
@@ -157,11 +150,6 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
     categoryFilter,
     statusFilter,
   ]);
-
-  const selectedItem = useMemo(
-    () => enriched.find((item) => item.entry.id === selectedId) || null,
-    [enriched, selectedId]
-  );
 
   return (
     <div className="space-y-4">
@@ -291,7 +279,6 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
           </div>
         ) : (
           filtered.map(({ entry, recommendation, issues, overlap, isOverRequested }) => {
-            const isSelected = selectedId === entry.id;
             const reqShort = formatShortTonnage(entry.requestedTonnage, entry.requestedBodyType);
             const recShort = formatShortTonnage(
               recommendation.recommendedTonnage,
@@ -312,10 +299,7 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
             return (
               <div
                 key={`mobile-${entry.id}`}
-                onClick={() => setSelectedId(isSelected ? null : entry.id)}
-                className={`bg-white border rounded-lg overflow-hidden transition-colors ${
-                  isSelected ? 'border-blue-800 ring-1 ring-blue-800/20' : 'border-slate-200'
-                }`}
+                className="bg-white border border-slate-200 rounded-lg overflow-hidden transition-colors"
               >
                 {/* Card Top Header */}
                 <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#1e3a8a] text-white">
@@ -445,7 +429,7 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                   </div>
 
                   {/* Tonnage Comparison Grid */}
-                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 items-center">
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 items-center">
                     <div>
                       <div className="text-[11px] text-slate-500">요청톤수 · 대수</div>
                       <div
@@ -458,12 +442,6 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                         }`}
                       >
                         {reqShort} · {entry.vehicleCount ?? 1}대
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500">권장(자동산출)</div>
-                      <div className="mt-0.5 font-bold text-blue-800">
-                        {recommendation.recommendedTonnage}
                       </div>
                     </div>
                     <div className="text-right" onClick={(e) => e.stopPropagation()}>
@@ -510,13 +488,7 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                   )}
 
                   {/* Mobile Action Buttons */}
-                  <div
-                    className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <span className="text-[11px] text-slate-400">
-                      {isSelected ? '상세 검증 닫기' : '터치하여 상세 검증·합차 보기'}
-                    </span>
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -561,65 +533,55 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                   NO
                 </th>
                 <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
+                  관리
+                </th>
+                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
                   배차상태
                 </th>
-                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
+                <th className="py-2 px-1.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60 text-[11px] w-[62px]">
                   요청일
                 </th>
-                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
-                  상차예정일
+                <th className="py-2 px-1.5 font-semibold text-center leading-tight border-r border-blue-800/60 text-[11px] w-[62px]">
+                  상차<br />예정일
                 </th>
-                <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap border-r border-blue-800/60">
+                <th className="py-2 px-1.5 font-semibold whitespace-nowrap border-r border-blue-800/60 text-[11px] w-[76px]">
                   요청자
                 </th>
-                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
-                  품목구분
+                <th className="py-2 px-1.5 font-semibold text-center leading-tight border-r border-blue-800/60 text-[11px] w-[48px]">
+                  품목<br />구분
                 </th>
                 <th className="py-2.5 px-3 font-semibold whitespace-nowrap border-r border-blue-800/60 min-w-[180px]">
                   {itemNameLabel}
                 </th>
-                <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap border-r border-blue-800/60">
-                  출발지
+                <th className="py-2 px-1.5 font-semibold text-center leading-tight border-r border-blue-800/60 text-[11px] w-[54px]">
+                  요청<br />톤수
                 </th>
-                <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap border-r border-blue-800/60">
-                  경유지
+                <th className="py-2 px-1.5 font-semibold text-center leading-tight border-r border-blue-800/60 text-[11px] w-[38px]">
+                  차량<br />대수
                 </th>
-                <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap border-r border-blue-800/60">
-                  도착지
-                </th>
-                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
-                  요청톤수
-                </th>
-                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
-                  차량대수
-                </th>
-                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
-                  권장톤수<span className="block text-[10px] font-normal text-blue-200">(자동산출)</span>
-                </th>
-                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
-                  확정톤수
+                <th className="py-2 px-1.5 font-semibold text-center leading-tight border-r border-blue-800/60 text-[11px] w-[58px]">
+                  확정<br />톤수
                 </th>
                 <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap border-r border-blue-800/60">
                   중복/합차체크<span className="block text-[10px] font-normal text-blue-200">(±1일 자동감지)</span>
                 </th>
-                <th className="py-2.5 px-3 font-semibold whitespace-nowrap border-r border-blue-800/60 min-w-[230px]">
-                  {notesLabel}
+                <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap border-r border-blue-800/60 min-w-[240px]">
+                  출발 · 경유 · 도착
                 </th>
-                <th className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap">
-                  관리
+                <th className="py-2 px-2 font-semibold text-[11px] leading-tight w-[100px] max-w-[110px] break-keep">
+                  {notesLabel}
                 </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={17} className="py-12 text-center text-slate-500">
+                  <td colSpan={14} className="py-12 text-center text-slate-500">
                     조건에 해당하는 배차 내역이 없습니다. 검색어나 필터를 초기화해 보세요.
                   </td>
                 </tr>
               ) : (
                 filtered.map(({ entry, recommendation, issues, overlap, isOverRequested }) => {
-                  const isSelected = selectedId === entry.id;
                   const reqShort = formatShortTonnage(
                     entry.requestedTonnage,
                     entry.requestedBodyType
@@ -643,12 +605,7 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                   return (
                     <tr
                       key={entry.id}
-                      onClick={() => setSelectedId(isSelected ? null : entry.id)}
-                      className={`cursor-pointer transition-colors ${
-                        isSelected
-                          ? 'bg-blue-50/60'
-                          : 'hover:bg-slate-50/90'
-                      }`}
+                      className="transition-colors hover:bg-slate-50/90"
                     >
                       <td className="py-2.5 px-2.5 text-center font-mono-tabular border-r border-slate-100 whitespace-nowrap">
                         <span className="block text-[10px] font-normal text-slate-400 leading-tight">
@@ -656,11 +613,39 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                         </span>
                         <span className="font-semibold text-slate-700">{entry.no}</span>
                       </td>
+                      <td className="py-2 px-2 text-center whitespace-nowrap border-r border-slate-100">
+                        <div className="inline-flex flex-col items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onOpenKakaoCopy(entry)}
+                            title="카톡 요청 양식 복사"
+                            className="p-1 text-slate-500 hover:text-blue-800 hover:bg-blue-50 rounded transition-colors"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onEdit(entry)}
+                            title="수정 및 적재 검증"
+                            className="p-1 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDelete(entry.id)}
+                            title="삭제"
+                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
                       <td
                         className="py-2 px-2 text-center whitespace-nowrap border-r border-slate-100"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex flex-col items-stretch gap-1">
                           {DISPATCH_STATUS_BUTTONS.map((btn) => {
                             const active = (entry.dispatchStatus || '') === btn.value;
                             return (
@@ -670,7 +655,7 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                                 onClick={() =>
                                   onUpdateDispatchStatus(entry.id, active ? '' : btn.value)
                                 }
-                                className={`px-1.5 py-1 text-[11px] rounded border transition-colors whitespace-nowrap ${
+                                className={`px-2 py-0.5 text-[11px] rounded border transition-colors whitespace-nowrap ${
                                   active ? btn.activeClass : btn.idleClass
                                 }`}
                               >
@@ -680,75 +665,31 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                           })}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2.5 text-center font-mono-tabular text-slate-600 whitespace-nowrap border-r border-slate-100">
-                        {entry.requestDate}
+                      <td className="py-2 px-1.5 text-center font-mono-tabular text-[11px] text-slate-600 whitespace-nowrap border-r border-slate-100">
+                        {entry.requestDate.length === 10 && entry.requestDate.startsWith('20')
+                          ? entry.requestDate.slice(2)
+                          : entry.requestDate}
                       </td>
-                      <td className="py-2.5 px-2.5 text-center font-mono-tabular font-medium text-slate-900 whitespace-nowrap border-r border-slate-100">
-                        {entry.loadingDate}
+                      <td className="py-2 px-1.5 text-center font-mono-tabular text-[11px] font-medium text-slate-900 whitespace-nowrap border-r border-slate-100">
+                        {entry.loadingDate.length === 10 && entry.loadingDate.startsWith('20')
+                          ? entry.loadingDate.slice(2)
+                          : entry.loadingDate}
                       </td>
-                      <td className="py-2.5 px-2.5 text-slate-800 whitespace-nowrap border-r border-slate-100">
-                        <div>{entry.requester}</div>
+                      <td className="py-2 px-1.5 text-[11px] text-slate-800 whitespace-nowrap border-r border-slate-100 max-w-[82px]">
+                        <div className="leading-tight truncate">{entry.requester}</div>
                         {entry.contact && (
-                          <div className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 leading-tight">
+                          <div className="text-[10px] font-mono-tabular tracking-tight text-slate-500 mt-0.5 leading-tight">
                             {entry.contact}
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-2.5 text-center text-slate-700 whitespace-nowrap border-r border-slate-100">
+                      <td className="py-2 px-1.5 text-center text-[11px] leading-tight text-slate-700 border-r border-slate-100 max-w-[52px] break-keep">
                         {entry.itemCategory}
                       </td>
                       <td className="py-2.5 px-3 text-slate-900 font-medium border-r border-slate-100">
                         {entry.itemName}
                       </td>
-                      <td className="py-2.5 px-2.5 text-slate-800 border-r border-slate-100">
-                        <div className="whitespace-nowrap">{entry.origin}</div>
-                        {(entry.originAddress || entry.originManager || entry.originPhone) && (
-                          <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
-                            {[entry.originManager, entry.originAddress, entry.originPhone].filter(Boolean).join(' / ')}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-slate-600 border-r border-slate-100">
-                        <div>{entry.waypoints}</div>
-                        {(entry.waypointsAddress || entry.waypointsPhone || entry.waypointsManager) && (
-                          <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
-                            {[
-                              entry.waypointsManager
-                                ?.split(' | ')
-                                .map((s) => s.trim())
-                                .filter(Boolean)
-                                .join(', '),
-                              entry.waypointsAddress
-                                ?.split(' | ')
-                                .map((s) => s.trim())
-                                .filter(Boolean)
-                                .join(', '),
-                              entry.waypointsPhone
-                                ?.split(' | ')
-                                .map((s) => s.trim())
-                                .filter(Boolean)
-                                .join(', '),
-                            ]
-                              .filter(Boolean)
-                              .join(' / ')}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-slate-800 font-medium border-r border-slate-100">
-                        <div className="whitespace-nowrap">{entry.destination}</div>
-                        {(entry.destinationAddress || entry.destinationPhone || entry.destinationManager) && (
-                          <div className="text-[11px] font-normal text-slate-500 mt-0.5 leading-tight">
-                            {[
-                              entry.destinationManager,
-                              entry.destinationAddress,
-                              entry.destinationPhone,
-                            ]
-                              .filter(Boolean)
-                              .join(' / ')}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-center whitespace-nowrap border-r border-slate-100">
+                      <td className="py-2 px-1.5 text-center text-[11px] leading-tight border-r border-slate-100 max-w-[62px] break-keep">
                         <span
                           className={
                             hasError
@@ -761,17 +702,14 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                           {reqShort}
                         </span>
                       </td>
-                      <td className="py-2.5 px-2.5 text-center font-mono-tabular font-medium text-slate-900 whitespace-nowrap border-r border-slate-100">
+                      <td className="py-2 px-1.5 text-center font-mono-tabular text-[11px] font-medium text-slate-900 whitespace-nowrap border-r border-slate-100">
                         {entry.vehicleCount ?? 1}대
                       </td>
-                      <td className="py-2.5 px-2.5 text-center whitespace-nowrap font-bold text-blue-800 border-r border-slate-100">
-                        {recommendation.recommendedTonnage}
-                      </td>
                       <td
-                        className="py-2.5 px-2.5 text-center whitespace-nowrap border-r border-slate-100"
+                        className="py-2 px-1.5 text-center text-[11px] leading-tight border-r border-slate-100 max-w-[66px] break-keep"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div className="flex items-center justify-center gap-1">
+                        <div className="flex items-center justify-center gap-0.5">
                           <span
                             className={`font-bold ${
                               isConsolidated
@@ -796,9 +734,9 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                                 )
                               }
                               title="권장톤수로 즉시 확정"
-                              className="p-1 text-blue-700 hover:bg-blue-100 rounded transition-colors"
+                              className="p-0.5 text-blue-700 hover:bg-blue-100 rounded transition-colors shrink-0"
                             >
-                              <ArrowDownRight className="w-3.5 h-3.5" />
+                              <ArrowDownRight className="w-3 h-3" />
                             </button>
                           )}
                         </div>
@@ -808,39 +746,75 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
                       >
                         {overlap.status}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-700 leading-snug border-r border-slate-100">
-                        {entry.notes || '-'}
-                      </td>
-                      <td
-                        className="py-2.5 px-2.5 text-center whitespace-nowrap"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => onOpenKakaoCopy(entry)}
-                            title="카톡 요청 양식 복사"
-                            className="p-1.5 text-slate-500 hover:text-blue-800 hover:bg-blue-50 rounded transition-colors"
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onEdit(entry)}
-                            title="수정 및 적재 검증"
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDelete(entry.id)}
-                            title="삭제"
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                      <td className="py-1.5 px-2.5 text-slate-800 border-r border-slate-100 min-w-[240px]">
+                        <div className="divide-y divide-slate-100 text-[11px] leading-snug">
+                          <div className="pb-1">
+                            <span className="inline-block w-7 font-semibold text-blue-800">출발</span>
+                            <span className="font-medium text-slate-900">{entry.origin}</span>
+                            {(entry.originAddress || entry.originManager || entry.originPhone) && (
+                              <span className="text-slate-500 ml-1">
+                                (
+                                {[entry.originManager, entry.originAddress, entry.originPhone]
+                                  .filter(Boolean)
+                                  .join(' / ')}
+                                )
+                              </span>
+                            )}
+                          </div>
+                          <div className="py-1 text-slate-600">
+                            <span className="inline-block w-7 font-semibold text-slate-500">경유</span>
+                            <span>{entry.waypoints || '-'}</span>
+                            {(entry.waypointsAddress ||
+                              entry.waypointsPhone ||
+                              entry.waypointsManager) && (
+                              <span className="text-slate-500 ml-1">
+                                (
+                                {[
+                                  entry.waypointsManager
+                                    ?.split(' | ')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean)
+                                    .join(', '),
+                                  entry.waypointsAddress
+                                    ?.split(' | ')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean)
+                                    .join(', '),
+                                  entry.waypointsPhone
+                                    ?.split(' | ')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean)
+                                    .join(', '),
+                                ]
+                                  .filter(Boolean)
+                                  .join(' / ')}
+                                )
+                              </span>
+                            )}
+                          </div>
+                          <div className="pt-1">
+                            <span className="inline-block w-7 font-semibold text-emerald-700">도착</span>
+                            <span className="font-medium text-slate-900">{entry.destination}</span>
+                            {(entry.destinationAddress ||
+                              entry.destinationPhone ||
+                              entry.destinationManager) && (
+                              <span className="text-slate-500 ml-1">
+                                (
+                                {[
+                                  entry.destinationManager,
+                                  entry.destinationAddress,
+                                  entry.destinationPhone,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' / ')}
+                                )
+                              </span>
+                            )}
+                          </div>
                         </div>
+                      </td>
+                      <td className="py-2 px-2 text-[11px] text-slate-700 leading-snug w-[100px] max-w-[110px] break-words">
+                        {entry.notes || '-'}
                       </td>
                     </tr>
                   );
@@ -851,133 +825,6 @@ export const DispatchLedgerTable: React.FC<DispatchLedgerTableProps> = ({
         </div>
       </div>
 
-      {/* Selected Row Inspection & Quick Actions Panel */}
-      {selectedItem && (
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-            <div className="space-y-2 flex-1">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                <span className="font-semibold text-slate-900 text-sm">
-                  {formatMonthlyNo(selectedItem.entry)} {selectedItem.entry.itemName}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{selectedItem.entry.requester}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {selectedItem.entry.origin} → {selectedItem.entry.destination}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>상차 방식: {selectedItem.entry.loadingMethod}</span>
-              </div>
-
-              <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded px-3 py-2">
-                <span className="font-semibold text-blue-900">자동산출 근거:</span>{' '}
-                {selectedItem.recommendation.reason} ({selectedItem.recommendation.bodyReason})
-              </div>
-
-              {selectedItem.issues.length > 0 && (
-                <div className="space-y-1.5">
-                  {selectedItem.issues.map((issue, idx) => (
-                    <div
-                      key={idx}
-                      className={`flex items-start gap-2 text-xs px-3 py-2 rounded border ${
-                        issue.level === 'error'
-                          ? 'bg-red-50 border-red-200 text-red-800'
-                          : 'bg-amber-50 border-amber-200 text-amber-800'
-                      }`}
-                    >
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{issue.message}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {selectedItem.overlap.candidates.length > 0 && (
-                <div className="space-y-2 pt-1">
-                  <div className="text-xs font-semibold text-slate-800">
-                    ±1일 동일·경유 노선 감지 내역
-                  </div>
-                  {selectedItem.overlap.candidates.map((cand) => {
-                    const anchor = entries.find((e) => e.id === cand.targetId);
-                    if (!anchor) return null;
-                    const combo = getCombinedLoadCheck(selectedItem.entry, anchor);
-                    const alreadyMerged =
-                      doesConsolidatedMatchAnchor(selectedItem.entry, anchor) ||
-                      doesConsolidatedMatchAnchor(anchor, selectedItem.entry);
-
-                    return (
-                      <div
-                        key={cand.targetId}
-                        className="flex flex-wrap items-center justify-between gap-3 text-xs border border-slate-200 rounded px-3 py-2 bg-slate-50"
-                      >
-                        <div>
-                          <div className="font-medium text-slate-900">{cand.suggestion}</div>
-                          <div className="text-slate-500 mt-0.5 tabular-nums">
-                            합산 물량: {combo.combinedPlt} PLT / {combo.combinedWeight.toLocaleString()} kg → 합차 시 권장{' '}
-                            <span className="font-semibold text-blue-800">
-                              {combo.recommendedCombinedTonnage}
-                            </span>
-                          </div>
-                        </div>
-                        {alreadyMerged ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            합차 처리됨
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onConsolidate(
-                                selectedItem.entry.id,
-                                anchor,
-                                `${anchor.loadingDate.slice(5).replace('-', '/')} ${formatDispatchMonthLabel(anchor)}-NO.${anchor.no} 차량과 동일 노선 → 일정 조율 합차 (${combo.recommendedCombinedTonnage} 혼적 검토)`
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-blue-900 text-white hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <GitMerge className="w-3.5 h-3.5" />
-                            {formatDispatchMonthLabel(anchor)}-NO.{anchor.no}과 합차 적용
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap lg:flex-col gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  const rec = selectedItem.recommendation;
-                  const confirmedStr = formatShortTonnage(
-                    rec.recommendedTonnage,
-                    selectedItem.entry.requestedBodyType
-                  );
-                  const note =
-                    selectedItem.entry.requestedTonnage !== rec.recommendedTonnage
-                      ? `실적재량 검증 후 ${selectedItem.entry.requestedTonnage}→${rec.recommendedTonnage} 조정`
-                      : `표준 적재 기준(${rec.recommendedTonnage}) 확정`;
-                  onUpdateConfirmedTonnage(selectedItem.entry.id, confirmedStr, note);
-                }}
-                className="px-3.5 py-2 text-xs font-medium rounded bg-slate-900 text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-              >
-                권장톤수({selectedItem.recommendation.recommendedTonnage})로 확정
-              </button>
-              <button
-                type="button"
-                onClick={() => onEdit(selectedItem.entry)}
-                className="px-3.5 py-2 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                상세 수정 / 적재 시뮬레이터
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
