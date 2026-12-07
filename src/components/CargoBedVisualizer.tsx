@@ -8,6 +8,9 @@ interface CargoBedVisualizerProps {
   jigQty?: number;
   totalWeightKg: number;
   hideStatusSummary?: boolean;
+  hideDimensionsSummary?: boolean;
+  compact?: boolean;
+  topSlot?: React.ReactNode;
 }
 
 export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
@@ -17,6 +20,9 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
   jigQty = 1,
   totalWeightKg,
   hideStatusSummary = false,
+  hideDimensionsSummary = false,
+  compact = false,
+  topSlot,
 }) => {
   const spec = getSpecForTonnage(tonnage);
   const jig = parseJigDimensions(jigSpec);
@@ -109,65 +115,73 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
   const weightPct = Math.min(100, Math.round((totalWeightKg / spec.maxWeightKg) * 100));
 
   return (
-    <div className="rounded-lg border border-slate-200 bg-white p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+    <div className={`border border-[#f2efeb]/20 bg-[#1c1c1f] ${compact ? 'p-3' : 'p-4'}`}>
+      <div className={`flex flex-wrap items-center justify-between gap-2 border-b border-[#f2efeb]/15 ${compact ? 'pb-2' : 'pb-3'}`}>
         <div>
-          <h4 className="text-sm font-semibold text-slate-900">
+          <h4 className="text-sm font-extrabold text-[#f2efeb] tracking-tight">
             적재함 평면 배치 시뮬레이터 · {spec.displayLabel}
           </h4>
-          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+          <p className="text-xs text-[#f2efeb]/60 mt-0.5 tabular-nums font-mono-tabular">
             {spec.maxPltLabel} · 배열 {spec.arrangement} · 허용 {spec.weightLabel}
           </p>
         </div>
         {!hideStatusSummary && (
-          <div className="flex items-center gap-3 text-xs tabular-nums">
-            <span className={hasDimensionOverflow ? 'font-semibold text-red-600' : 'font-medium text-emerald-700'}>
+          <div className="flex items-center gap-3 text-xs tabular-nums font-mono-tabular">
+            <span className={hasDimensionOverflow ? 'font-bold text-[#fdba74]' : 'font-bold text-[#f2efeb]'}>
               {hasHeightOverflow
                 ? '높이 초과'
                 : hasDimensionOverflow
                   ? '규격 초과'
                   : '치수 적재 가능'}
             </span>
-            <span className="text-slate-300" aria-hidden="true">|</span>
-            <span className={hasWeightOverflow ? 'font-semibold text-red-600' : 'font-medium text-slate-700'}>
+            <span className="text-[#f2efeb]/20" aria-hidden="true">|</span>
+            <span className={hasWeightOverflow ? 'font-bold text-[#fdba74]' : 'font-medium text-[#f2efeb]/65'}>
               중량 {totalWeightKg.toLocaleString()} / {spec.maxWeightKg.toLocaleString()} kg ({weightPct}%)
             </span>
           </div>
         )}
       </div>
 
-      {/* Inner Dimensions Summary (Length / Width / Height) */}
-      <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs tabular-nums">
-        <div>
-          <span className="block text-[11px] text-slate-500">길이 (mm)</span>
-          <span className="font-mono-tabular font-semibold text-slate-900">
-            {spec.innerLengthLabel}
-          </span>
+      {/* Optional Top Slot or Inner Dimensions Summary (Length / Width / Height) */}
+      {topSlot ? (
+        <div className={compact ? 'mt-2' : 'mt-2.5'}>{topSlot}</div>
+      ) : !hideDimensionsSummary ? (
+        <div className="mt-2.5 grid grid-cols-3 gap-2 border border-[#f2efeb]/15 bg-[#111113] px-3 py-2 text-xs tabular-nums">
+          <div>
+            <span className="block text-[11px] font-mono-tabular text-[#f2efeb]/55">길이 (mm)</span>
+            <span className="font-mono-tabular font-bold text-[#f2efeb]">
+              {spec.innerLengthLabel}
+            </span>
+          </div>
+          <div>
+            <span className="block text-[11px] font-mono-tabular text-[#f2efeb]/55">폭 (mm)</span>
+            <span className="font-mono-tabular font-bold text-[#f2efeb]">
+              {spec.innerWidthLabel}
+            </span>
+          </div>
+          <div>
+            <span className="block text-[11px] font-mono-tabular text-[#f2efeb]/55">높이 (mm)</span>
+            <span
+              className={`font-mono-tabular font-bold ${
+                hasHeightOverflow ? 'text-[#fdba74]' : 'text-[#f2efeb]'
+              }`}
+            >
+              {spec.innerHeightLabel}
+            </span>
+          </div>
         </div>
-        <div>
-          <span className="block text-[11px] text-slate-500">폭 (mm)</span>
-          <span className="font-mono-tabular font-semibold text-slate-900">
-            {spec.innerWidthLabel}
-          </span>
-        </div>
-        <div>
-          <span className="block text-[11px] text-slate-500">높이 (mm)</span>
-          <span
-            className={`font-mono-tabular font-semibold ${
-              hasHeightOverflow ? 'text-red-600' : 'text-blue-900'
-            }`}
-          >
-            {spec.innerHeightLabel}
-          </span>
-        </div>
-      </div>
+      ) : null}
 
       {/* Top-down SVG Cargo Bed */}
-      <div className="mt-3 rounded border border-slate-200 bg-slate-50/70 p-2 overflow-hidden">
+      <div
+        className={`border border-[#f2efeb]/15 bg-[#111113] overflow-hidden ${
+          compact ? 'mt-2 px-1.5 py-2' : 'mt-3 p-2'
+        }`}
+      >
         <svg
           viewBox={`0 0 ${svgW} ${svgH}`}
           preserveAspectRatio="xMidYMid meet"
-          className="w-full h-auto max-h-[210px] block"
+          className={`w-full h-auto block ${compact ? 'max-h-[192px]' : 'max-h-[210px]'}`}
           role="img"
           aria-label={`${spec.displayLabel} 적재함 평면 배치도`}
         >
@@ -177,9 +191,9 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
             y={padY + 120}
             width={cabWidth}
             height={bedW - 240}
-            rx={40}
-            fill="#e2e8f0"
-            stroke="#94a3b8"
+            rx={20}
+            fill="#26262a"
+            stroke="#f2efeb"
             strokeWidth={14}
           />
           <text
@@ -188,8 +202,8 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
             textAnchor="middle"
             dominantBaseline="middle"
             fontSize={cabFontSize}
-            fontWeight={600}
-            fill="#475569"
+            fontWeight={700}
+            fill="#f2efeb"
             transform={`rotate(-90 ${padX - cabOffset + cabWidth / 2} ${padY + bedW / 2})`}
           >
             운전석
@@ -201,8 +215,8 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
             y={padY}
             width={bedL}
             height={bedW}
-            fill="#ffffff"
-            stroke={hasDimensionOverflow ? '#dc2626' : '#1e3a8a'}
+            fill="#161618"
+            stroke={hasDimensionOverflow ? '#fdba74' : '#f2efeb'}
             strokeWidth={22}
           />
 
@@ -212,7 +226,7 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
             y1={padY + bedW / 2}
             x2={padX + bedL}
             y2={padY + bedW / 2}
-            stroke="#e2e8f0"
+            stroke="rgba(242, 239, 235, 0.22)"
             strokeWidth={10}
             strokeDasharray="60 60"
           />
@@ -224,7 +238,7 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
             textAnchor="middle"
             fontSize={dimFontSize}
             fontFamily="JetBrains Mono, monospace"
-            fill="#475569"
+            fill="rgba(242, 239, 235, 0.65)"
           >
             길이(L) {spec.innerLengthLabel} mm
           </text>
@@ -235,7 +249,7 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
             dominantBaseline="middle"
             fontSize={dimFontSize}
             fontFamily="JetBrains Mono, monospace"
-            fill="#475569"
+            fill="rgba(242, 239, 235, 0.65)"
             transform={`rotate(90 ${padX + bedL + Math.round(115 * labelScale)} ${padY + bedW / 2})`}
           >
             폭(W) {spec.innerWidthLabel} mm
@@ -246,7 +260,7 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
             textAnchor="middle"
             fontSize={dimFontSize}
             fontFamily="JetBrains Mono, monospace"
-            fill={hasHeightOverflow ? '#dc2626' : '#1e3a8a'}
+            fill={hasHeightOverflow ? '#fdba74' : '#f2efeb'}
           >
             높이(H) {spec.innerHeightLabel} mm
           </text>
@@ -259,9 +273,9 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
                 y={padY + j.y}
                 width={j.w}
                 height={j.h}
-                rx={24}
-                fill={j.overflow ? 'rgba(220, 38, 38, 0.16)' : 'rgba(217, 119, 6, 0.18)'}
-                stroke={j.overflow ? '#dc2626' : '#d97706'}
+                rx={12}
+                fill={j.overflow ? 'rgba(253, 186, 116, 0.22)' : 'rgba(245, 158, 11, 0.22)'}
+                stroke={j.overflow ? '#fdba74' : '#f59e0b'}
                 strokeWidth={18}
               />
               <text
@@ -270,8 +284,8 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
                 textAnchor="middle"
                 dominantBaseline="middle"
                 fontSize={120}
-                fontWeight={600}
-                fill={j.overflow ? '#991b1b' : '#92400e'}
+                fontWeight={700}
+                fill={j.overflow ? '#fed7aa' : '#fcd34d'}
               >
                 {j.label}
               </text>
@@ -286,9 +300,9 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
                 y={padY + p.y}
                 width={p.w}
                 height={p.h}
-                rx={20}
-                fill={p.overflow ? 'rgba(220, 38, 38, 0.16)' : 'rgba(30, 58, 138, 0.12)'}
-                stroke={p.overflow ? '#dc2626' : '#1e3a8a'}
+                rx={8}
+                fill={p.overflow ? 'rgba(253, 186, 116, 0.22)' : 'rgba(242, 239, 235, 0.12)'}
+                stroke={p.overflow ? '#fdba74' : '#f2efeb'}
                 strokeWidth={16}
               />
               <text
@@ -297,8 +311,8 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
                 textAnchor="middle"
                 dominantBaseline="middle"
                 fontSize={130}
-                fontWeight={700}
-                fill={p.overflow ? '#991b1b' : '#1e3a8a'}
+                fontWeight={800}
+                fill={p.overflow ? '#fed7aa' : '#f2efeb'}
               >
                 PLT {p.idx}
               </text>
@@ -309,7 +323,7 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
                 dominantBaseline="middle"
                 fontSize={100}
                 fontFamily="JetBrains Mono, monospace"
-                fill={p.overflow ? '#991b1b' : '#475569'}
+                fill={p.overflow ? '#fed7aa' : 'rgba(242, 239, 235, 0.65)'}
               >
                 1100×1100
               </text>
@@ -319,11 +333,11 @@ export const CargoBedVisualizer: React.FC<CargoBedVisualizerProps> = ({
       </div>
 
       {/* Weight Load Progress Bar */}
-      <div className="mt-3">
-        <div className="h-2 w-full rounded bg-slate-100 overflow-hidden">
+      <div className={compact ? 'mt-2' : 'mt-3'}>
+        <div className="h-2 w-full bg-[#111113] border border-[#f2efeb]/10 overflow-hidden">
           <div
             className={`h-full transition-all duration-200 ${
-              hasWeightOverflow ? 'bg-red-600' : weightPct > 85 ? 'bg-amber-500' : 'bg-blue-800'
+              hasWeightOverflow ? 'bg-[#fdba74]' : weightPct > 85 ? 'bg-amber-400' : 'bg-[#f2efeb]'
             }`}
             style={{ width: `${weightPct}%` }}
           />

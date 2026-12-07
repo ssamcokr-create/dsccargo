@@ -632,6 +632,27 @@ function withTransaction<T>(fn: () => T): T {
   }
 }
 
+function checkpointDb(): void {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // Ignore checkpoint errors when busy
+  }
+}
+
+function isUserModified(): boolean {
+  const row = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'has_user_changes'")
+    .get() as { value: string } | undefined;
+  return row?.value === '1';
+}
+
+function markUserModifiedInTx(now = Date.now()): void {
+  db.prepare(
+    "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('has_user_changes', '1', ?)"
+  ).run(now);
+}
+
 function seedInitialDispatchesIfNeeded(): void {
   const seeded = db
     .prepare("SELECT value FROM app_settings WHERE key = 'seeded_dispatches'")
@@ -704,11 +725,11 @@ function sanitizePresetList(raw: unknown, fallback: string[]): string[] {
   const cleaned: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') continue;
-    const trimmed = item.trim().slice(0, 80);
+    const trimmed = item.trim().slice(0, 200);
     if (!trimmed || trimmed === '__CUSTOM__' || seen.has(trimmed)) continue;
     seen.add(trimmed);
     cleaned.push(trimmed);
-    if (cleaned.length >= 200) break;
+    if (cleaned.length >= 500) break;
   }
   return cleaned;
 }
@@ -1006,24 +1027,30 @@ function readNum(val: unknown, fallback = 0, min = 0, max = 1_000_000): number {
   return Math.min(max, Math.max(min, num));
 }
 
-function parseDispatchInput(body: Record<string, unknown>): {
+function parseDispatchInput(
+  body: Record<string, unknown>,
+  isRestore = false
+): {
   ok: true;
   data: Omit<DispatchRecord, 'id' | 'no'>;
 } | {
   ok: false;
   error: string;
 } {
-  const requestDate = readStr(body.requestDate, '', 20);
-  const loadingDate = readStr(body.loadingDate, '', 20);
-  const requester = readStr(body.requester, '', 80);
-  const itemName = readStr(body.itemName, '', 200);
-  const origin = readStr(body.origin, '', 120);
-  const destination = readStr(body.destination, '', 120);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const rawLoadingDate = readStr(body.loadingDate, '', 20);
+  const rawRequestDate = readStr(body.requestDate, '', 20);
+  const loadingDate = rawLoadingDate || (isRestore ? rawRequestDate || todayIso : '');
+  const requestDate = rawRequestDate || loadingDate || todayIso;
+  const requester = readStr(body.requester, '', 80) || (isRestore ? '미지정' : '');
+  const itemName = readStr(body.itemName, '', 200) || (isRestore ? '품목 미입력' : '');
+  const origin = readStr(body.origin, '', 120) || (isRestore ? '-' : '');
+  const destination = readStr(body.destination, '', 120) || (isRestore ? '-' : '');
 
-  if (!requestDate || !loadingDate || !requester || !itemName || !origin || !destination) {
+  if (!loadingDate || !requester || !itemName || !origin || !destination) {
     return {
       ok: false,
-      error: '요청일, 상차예정일, 요청자, 품명, 출발지, 도착지는 필수 항목입니다.',
+      error: '상차일, 요청자, 품명, 출발지, 도착지는 필수 항목입니다.',
     };
   }
 
@@ -1155,8 +1182,8 @@ async function startServer() {
     }
   }
 
-  function broadcastDispatches(entries: DispatchRecord[]): void {
-    broadcastToAuthed({ type: 'dispatches:sync', entries });
+  function broadcastDispatches(entries: DispatchRecord[], hasUserChanges = true): void {
+    broadcastToAuthed({ type: 'dispatches:sync', entries, hasUserChanges });
   }
 
   function broadcastPresets(presets: AppPresets): void {
@@ -1220,7 +1247,13 @@ async function startServer() {
         authedClients.set(ws, { tokenHash, expiresAt, isAlive: true });
         try {
           ws.send(JSON.stringify({ type: 'auth:ok', expiresAt }));
-          ws.send(JSON.stringify({ type: 'dispatches:sync', entries: getAllDispatches() }));
+          ws.send(
+            JSON.stringify({
+              type: 'dispatches:sync',
+              entries: getAllDispatches(),
+              hasUserChanges: isUserModified(),
+            })
+          );
           ws.send(JSON.stringify({ type: 'presets:sync', presets: getPresets() }));
         } catch {
           // Ignore send errors
@@ -1411,7 +1444,7 @@ async function startServer() {
 
   // --- Protected Dispatch Ledger Endpoints ---
   app.get('/api/dispatches', requireAuth, (_req: Request, res: Response) => {
-    res.json({ entries: getAllDispatches() });
+    res.json({ entries: getAllDispatches(), hasUserChanges: isUserModified() });
   });
 
   app.post('/api/dispatches', requireAuth, (req: Request, res: Response) => {
@@ -1472,9 +1505,11 @@ async function startServer() {
         now,
         now
       );
+      markUserModifiedInTx(now);
       return syncRenumberedDispatchesInTx();
     });
 
+    checkpointDb();
     broadcastDispatches(entries);
     res.status(201).json({ entries, createdId: id });
   });
@@ -1545,6 +1580,7 @@ async function startServer() {
         now,
         id
       );
+      markUserModifiedInTx(now);
       return syncRenumberedDispatchesInTx();
     });
 
@@ -1553,6 +1589,7 @@ async function startServer() {
       return;
     }
 
+    checkpointDb();
     broadcastDispatches(entries);
     res.json({ entries });
   });
@@ -1586,6 +1623,7 @@ async function startServer() {
         now,
         id
       );
+      markUserModifiedInTx(now);
       return getAllDispatches();
     });
 
@@ -1594,6 +1632,7 @@ async function startServer() {
       return;
     }
 
+    checkpointDb();
     broadcastDispatches(entries);
     res.json({ entries });
   });
@@ -1613,6 +1652,7 @@ async function startServer() {
         .prepare('UPDATE dispatches SET dispatch_status = ?, updated_at = ? WHERE id = ?')
         .run(rawStatus, now, id);
       if (info.changes === 0) return null;
+      markUserModifiedInTx(now);
       return getAllDispatches();
     });
 
@@ -1621,6 +1661,7 @@ async function startServer() {
       return;
     }
 
+    checkpointDb();
     broadcastDispatches(entries);
     res.json({ entries });
   });
@@ -1649,6 +1690,7 @@ async function startServer() {
         now,
         id
       );
+      markUserModifiedInTx(now);
       return getAllDispatches();
     });
 
@@ -1657,6 +1699,7 @@ async function startServer() {
       return;
     }
 
+    checkpointDb();
     broadcastDispatches(entries);
     res.json({ entries });
   });
@@ -1666,6 +1709,7 @@ async function startServer() {
     const result = withTransaction(() => {
       const info = db.prepare('DELETE FROM dispatches WHERE id = ?').run(id);
       if (info.changes === 0) return null;
+      markUserModifiedInTx(Date.now());
       return syncRenumberedDispatchesInTx();
     });
 
@@ -1674,6 +1718,7 @@ async function startServer() {
       return;
     }
 
+    checkpointDb();
     broadcastDispatches(result);
     res.json({ entries: result });
   });
@@ -1726,9 +1771,11 @@ async function startServer() {
           now
         );
       });
+      markUserModifiedInTx(now);
       return getAllDispatches();
     });
 
+    checkpointDb();
     broadcastDispatches(entries);
     res.json({ entries });
   });
@@ -1820,10 +1867,12 @@ async function startServer() {
       if (hasBody) upsert.run('body_type_presets', JSON.stringify(next.bodyTypes), now);
       if (hasNotesLabel) upsert.run('notes_label', next.notesLabel, now);
       if (hasItemNameLabel) upsert.run('item_name_label', next.itemNameLabel, now);
+      markUserModifiedInTx(now);
 
       return next;
     });
 
+    checkpointDb();
     broadcastPresets(updated);
     res.json(updated);
   });
@@ -1838,8 +1887,26 @@ async function startServer() {
     });
   });
 
+  app.post('/api/backup/save', requireAuth, (_req: Request, res: Response) => {
+    const now = Date.now();
+    withTransaction(() => {
+      markUserModifiedInTx(now);
+    });
+    checkpointDb();
+    const entries = getAllDispatches();
+    const presets = getPresets();
+    res.json({
+      ok: true,
+      savedAt: new Date(now).toISOString(),
+      count: entries.length,
+      entries,
+      presets,
+    });
+  });
+
   app.post('/api/backup/restore', requireAuth, (req: Request, res: Response) => {
-    const body = (req.body || {}) as Record<string, unknown>;
+    const rawBody = req.body;
+    const body = (Array.isArray(rawBody) ? { dispatches: rawBody, mode: 'replace' } : rawBody || {}) as Record<string, unknown>;
     const rawDispatches = body.dispatches;
     if (!Array.isArray(rawDispatches)) {
       res.status(400).json({ error: '백업 파일에 배차 내역(dispatches) 배열이 없습니다.' });
@@ -1861,7 +1928,7 @@ async function startServer() {
         return;
       }
       const itemObj = item as Record<string, unknown>;
-      const parsed = parseDispatchInput(itemObj);
+      const parsed = parseDispatchInput(itemObj, true);
       if (!parsed.ok) {
         res.status(400).json({ error: `${i + 1}번째 배차 항목 오류: ${parsed.error}` });
         return;
@@ -1995,23 +2062,28 @@ async function startServer() {
 
       if (rawPresets) {
         const currentPresets = getPresets();
-        const sharedPeopleInput = Array.isArray(rawPresets.requesters)
-          ? rawPresets.requesters
-          : Array.isArray(rawPresets.originManagers)
-            ? rawPresets.originManagers
-            : Array.isArray(rawPresets.waypointManagers)
-              ? rawPresets.waypointManagers
-              : Array.isArray(rawPresets.destinationManagers)
-                ? rawPresets.destinationManagers
-                : undefined;
+        if (Array.isArray(rawPresets.requesters)) {
+          const nextRequesters = sanitizePresetList(rawPresets.requesters, currentPresets.requesters);
+          upsertSetting.run('requester_presets', JSON.stringify(nextRequesters), now);
+        }
 
-        if (sharedPeopleInput !== undefined) {
-          const nextPeople = sanitizePresetList(sharedPeopleInput, currentPresets.requesters);
-          const serializedPeople = JSON.stringify(nextPeople);
-          upsertSetting.run('requester_presets', serializedPeople, now);
-          upsertSetting.run('origin_manager_presets', serializedPeople, now);
-          upsertSetting.run('waypoint_manager_presets', serializedPeople, now);
-          upsertSetting.run('destination_manager_presets', serializedPeople, now);
+        const siteManagerInput = Array.isArray(rawPresets.originManagers)
+          ? rawPresets.originManagers
+          : Array.isArray(rawPresets.waypointManagers)
+            ? rawPresets.waypointManagers
+            : Array.isArray(rawPresets.destinationManagers)
+              ? rawPresets.destinationManagers
+              : undefined;
+
+        if (siteManagerInput !== undefined) {
+          const nextSiteManagers = sanitizePresetList(
+            siteManagerInput,
+            currentPresets.originManagers
+          );
+          const serializedSiteManagers = JSON.stringify(nextSiteManagers);
+          upsertSetting.run('origin_manager_presets', serializedSiteManagers, now);
+          upsertSetting.run('waypoint_manager_presets', serializedSiteManagers, now);
+          upsertSetting.run('destination_manager_presets', serializedSiteManagers, now);
         }
         if (Array.isArray(rawPresets.locations)) {
           upsertSetting.run(
@@ -2057,12 +2129,14 @@ async function startServer() {
         }
       }
 
+      markUserModifiedInTx(now);
       return {
         entries: syncRenumberedDispatchesInTx(),
         updatedPresets: getPresets(),
       };
     });
 
+    checkpointDb();
     broadcastDispatches(entries);
     broadcastPresets(updatedPresets);
     res.json({

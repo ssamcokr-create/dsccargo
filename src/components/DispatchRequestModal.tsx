@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   ClipboardPaste,
   Copy,
   GitMerge,
   Pencil,
   Plus,
+  Save,
   Settings2,
   Trash2,
   X,
@@ -66,7 +68,10 @@ interface DispatchRequestModalProps {
   itemNameLabel: string;
   onUpdatePresets: (patch: PresetPatchPayload) => Promise<void>;
   onClose: () => void;
-  onSave: (data: Omit<DispatchEntry, 'id' | 'no'>, existingId?: string) => Promise<boolean>;
+  onSave: (
+    data: Omit<DispatchEntry, 'id' | 'no'>,
+    existingId?: string
+  ) => Promise<{ ok: boolean; error?: string } | boolean>;
 }
 
 const LOADING_METHOD_PRESETS: LoadingMethod[] = ['지게차', '호이스트', '크레인', '수작업'];
@@ -89,11 +94,11 @@ const LOADING_TIME_OPTIONS = [
 const LOADING_TIME_VALUES = LOADING_TIME_OPTIONS.map((o) => o.value);
 
 const getTodayIso = () => new Date().toISOString().slice(0, 10);
-const getTomorrowIso = () => {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  return d.toISOString().slice(0, 10);
-};
+
+const REQUIRED_EMPTY_FIELD_CLASS =
+  'border-yellow-400 bg-yellow-100 text-[#111113] placeholder:text-[#111113]/50 focus:bg-yellow-50 focus:outline-none focus:border-yellow-500';
+const FILLED_FIELD_CLASS =
+  'border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]';
 
 interface WaypointItem {
   manager: string;
@@ -168,11 +173,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   const [copiedKakao, setCopiedKakao] = useState(false);
 
   const [requestDate, setRequestDate] = useState(getTodayIso());
-  const [loadingDate, setLoadingDate] = useState(getTomorrowIso());
-  const [loadingTime, setLoadingTime] = useState('오전 09시');
+  const [loadingDate, setLoadingDate] = useState('');
+  const [loadingTime, setLoadingTime] = useState('');
   const [isCustomLoadingTime, setIsCustomLoadingTime] = useState<boolean>(false);
-  const [unloadingDate, setUnloadingDate] = useState(getTomorrowIso());
-  const [unloadingTime, setUnloadingTime] = useState('오후 02시');
+  const [unloadingDate, setUnloadingDate] = useState('');
+  const [unloadingTime, setUnloadingTime] = useState('');
   const [isCustomUnloadingTime, setIsCustomUnloadingTime] = useState<boolean>(false);
   const [requester, setRequester] = useState('');
   const [isCustomRequester, setIsCustomRequester] = useState<boolean>(false);
@@ -186,21 +191,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   const [jigHeight, setJigHeight] = useState<number>(1500);
   const [jigQty, setJigQty] = useState<number>(1);
   const [totalWeightKg, setTotalWeightKg] = useState<number>(0);
-  const [origin, setOrigin] = useState(KNOWN_LOCATIONS[0] || '');
+  const [origin, setOrigin] = useState('');
   const [isCustomOrigin, setIsCustomOrigin] = useState<boolean>(false);
   const [originManager, setOriginManager] = useState('');
   const [isCustomOriginManager, setIsCustomOriginManager] = useState<boolean>(false);
   const [waypointItems, setWaypointItems] = useState<WaypointItem[]>([]);
-  const [destination, setDestination] = useState(
-    KNOWN_LOCATIONS.find((loc) => loc.startsWith('NKS')) || KNOWN_LOCATIONS[1] || KNOWN_LOCATIONS[0] || ''
-  );
+  const [waypointManagerChoice, setWaypointManagerChoice] = useState<'' | '-'>('');
+  const [waypointLocationChoice, setWaypointLocationChoice] = useState<'' | '-'>('');
+  const [destination, setDestination] = useState('');
   const [isCustomDestination, setIsCustomDestination] = useState<boolean>(false);
   const [destinationManager, setDestinationManager] = useState('');
   const [isCustomDestinationManager, setIsCustomDestinationManager] = useState<boolean>(false);
-  const [requestedTonnage, setRequestedTonnage] = useState<string>('1톤');
+  const [requestedTonnage, setRequestedTonnage] = useState<string>('');
   const [isCustomTonnage, setIsCustomTonnage] = useState<boolean>(false);
-  const [vehicleCount, setVehicleCount] = useState<number>(1);
-  const [requestedBodyType, setRequestedBodyType] = useState<string>('카고');
+  const [vehicleCount, setVehicleCount] = useState<string>('');
+  const [requestedBodyType, setRequestedBodyType] = useState<string>('');
   const [isCustomBodyType, setIsCustomBodyType] = useState<boolean>(false);
   const [confirmedTonnage, setConfirmedTonnage] = useState<string>('검증대기');
   const [isCustomConfirmedTonnage, setIsCustomConfirmedTonnage] = useState<boolean>(false);
@@ -245,10 +250,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   const [isEditingItemNameLabel, setIsEditingItemNameLabel] = useState(false);
   const [itemNameLabelDraft, setItemNameLabelDraft] = useState(effectiveItemNameLabel);
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [showSaveConfirm, setShowSaveConfirm] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setIsSaving(false);
+    setSaveError('');
+    setShowSaveConfirm(false);
     setActiveTab('form');
     setParseFeedback(null);
     setCopiedKakao(false);
@@ -276,21 +285,24 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     setItemNameLabelDraft(effectiveItemNameLabel);
 
     if (editingEntry) {
-      const initLoadTime = editingEntry.loadingTime || '09시';
-      const initUnloadTime = editingEntry.unloadingTime !== undefined ? editingEntry.unloadingTime : '14시';
-      setLoadingDate(editingEntry.loadingDate);
+      const initLoadTime = editingEntry.loadingTime || '';
+      const initUnloadTime = editingEntry.unloadingTime !== undefined ? editingEntry.unloadingTime : '';
+      setRequestDate(editingEntry.requestDate || getTodayIso());
+      setLoadingDate(editingEntry.loadingDate || '');
       setLoadingTime(initLoadTime);
-      setIsCustomLoadingTime(!HOURLY_TIME_VALUES.includes(initLoadTime));
-      setUnloadingDate(editingEntry.unloadingDate || editingEntry.loadingDate);
+      setIsCustomLoadingTime(Boolean(initLoadTime) && !LOADING_TIME_VALUES.includes(initLoadTime));
+      setUnloadingDate(editingEntry.unloadingDate || editingEntry.loadingDate || '');
       setUnloadingTime(initUnloadTime);
-      setIsCustomUnloadingTime(initUnloadTime !== '선택없음' && !HOURLY_TIME_VALUES.includes(initUnloadTime));
-      setRequester(editingEntry.requester);
+      setIsCustomUnloadingTime(
+        Boolean(initUnloadTime) && initUnloadTime !== '선택없음' && !HOURLY_TIME_VALUES.includes(initUnloadTime)
+      );
+      setRequester(editingEntry.requester || '');
       setIsCustomRequester(
         Boolean(editingEntry.requester) && !effectiveRequesters.includes(editingEntry.requester)
       );
       setItemCategory(editingEntry.itemCategory);
       setIsCustomCategory(!effectiveCategories.includes(editingEntry.itemCategory));
-      setItemName(editingEntry.itemName);
+      setItemName(editingEntry.itemName || '');
       setPltCount(editingEntry.pltCount);
 
       const dims = editingEntry.jigSpec !== '-' ? editingEntry.jigSpec.match(/\d+/g) : null;
@@ -305,7 +317,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       }
 
       setTotalWeightKg(editingEntry.totalWeightKg ?? 0);
-      setOrigin(editingEntry.origin);
+      setOrigin(editingEntry.origin || '');
       setIsCustomOrigin(
         Boolean(editingEntry.origin) && !effectiveLocations.includes(editingEntry.origin)
       );
@@ -325,7 +337,9 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
         effectiveSiteManagers
       );
       setWaypointItems(parsedWps);
-      setDestination(editingEntry.destination);
+      setWaypointManagerChoice(parsedWps.length === 0 ? '-' : '');
+      setWaypointLocationChoice(parsedWps.length === 0 ? '-' : '');
+      setDestination(editingEntry.destination || '');
       setIsCustomDestination(
         Boolean(editingEntry.destination) && !effectiveLocations.includes(editingEntry.destination)
       );
@@ -337,11 +351,15 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       setIsCustomDestinationManager(
         Boolean(initDestinationManager) && !effectiveSiteManagers.includes(initDestinationManager)
       );
-      setRequestedTonnage(editingEntry.requestedTonnage);
-      setIsCustomTonnage(!effectiveTonnages.includes(editingEntry.requestedTonnage));
-      setVehicleCount(editingEntry.vehicleCount ?? 1);
-      setRequestedBodyType(editingEntry.requestedBodyType);
-      setIsCustomBodyType(!effectiveBodyTypes.includes(editingEntry.requestedBodyType));
+      setRequestedTonnage(editingEntry.requestedTonnage || '');
+      setIsCustomTonnage(
+        Boolean(editingEntry.requestedTonnage) && !effectiveTonnages.includes(editingEntry.requestedTonnage)
+      );
+      setVehicleCount(editingEntry.vehicleCount ? String(editingEntry.vehicleCount) : '');
+      setRequestedBodyType(editingEntry.requestedBodyType || '');
+      setIsCustomBodyType(
+        Boolean(editingEntry.requestedBodyType) && !effectiveBodyTypes.includes(editingEntry.requestedBodyType)
+      );
       const initConfirmed = editingEntry.confirmedTonnage || '검증대기';
       setConfirmedTonnage(initConfirmed);
       setIsCustomConfirmedTonnage(
@@ -353,22 +371,15 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       setUrgentApprover(editingEntry.urgentApprover || '');
       setNotes(editingEntry.notes);
     } else {
-      const defaultOrigin = effectiveLocations[0] || '';
-      const defaultDest =
-        effectiveLocations.find((loc) => loc.startsWith('NKS')) ||
-        effectiveLocations[1] ||
-        effectiveLocations[0] ||
-        '';
       const defaultCat = effectiveCategories[0] || '부품';
-      const defaultTon = effectiveTonnages[0] || '1톤';
-      const defaultBody = effectiveBodyTypes[0] || '카고';
-      setLoadingDate(getTomorrowIso());
-      setLoadingTime('09시');
+      setRequestDate(getTodayIso());
+      setLoadingDate('');
+      setLoadingTime('');
       setIsCustomLoadingTime(false);
-      setUnloadingDate(getTomorrowIso());
-      setUnloadingTime('선택없음');
+      setUnloadingDate('');
+      setUnloadingTime('');
       setIsCustomUnloadingTime(false);
-      setRequester(effectiveRequesters[0] || '');
+      setRequester('');
       setIsCustomRequester(false);
       setItemCategory(defaultCat);
       setIsCustomCategory(false);
@@ -380,19 +391,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       setJigHeight(1500);
       setJigQty(1);
       setTotalWeightKg(0);
-      setOrigin(defaultOrigin);
-      setIsCustomOrigin(!defaultOrigin);
+      setOrigin('');
+      setIsCustomOrigin(false);
       setOriginManager('');
       setIsCustomOriginManager(false);
       setWaypointItems([]);
-      setDestination(defaultDest);
-      setIsCustomDestination(!defaultDest);
+      setWaypointManagerChoice('');
+      setWaypointLocationChoice('');
+      setDestination('');
+      setIsCustomDestination(false);
       setDestinationManager('');
       setIsCustomDestinationManager(false);
-      setRequestedTonnage(defaultTon);
+      setRequestedTonnage('');
       setIsCustomTonnage(false);
-      setVehicleCount(1);
-      setRequestedBodyType(defaultBody);
+      setVehicleCount('');
+      setRequestedBodyType('');
       setIsCustomBodyType(false);
       setConfirmedTonnage('검증대기');
       setIsCustomConfirmedTonnage(false);
@@ -543,6 +556,10 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
         effectiveSiteManagers
       );
       setWaypointItems(parsedWps);
+      if (parsedWps.length === 0) {
+        setWaypointManagerChoice('-');
+        setWaypointLocationChoice('-');
+      }
     }
     if (parsed.destination) {
       setDestination(parsed.destination);
@@ -619,7 +636,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
       totalWeightKg,
       requestedTonnage,
       requestedBodyType,
-      vehicleCount,
+      vehicleCount: Math.max(1, Number(vehicleCount) || 1),
       loadingMethod,
       notes,
     });
@@ -934,23 +951,57 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
     setIsEditingItemNameLabel(false);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const finalNotesPreview =
+    isUrgentException && urgentApprover
+      ? `[긴급예외 승인: ${urgentApprover}] ${notes}`.trim()
+      : notes.trim();
+
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
-    const finalNotes =
-      isUrgentException && urgentApprover
-        ? `[긴급예외 승인: ${urgentApprover}] ${notes}`.trim()
-        : notes.trim();
 
+    const missing: string[] = [];
+    if (!loadingDate.trim()) missing.push('상차일');
+    if (!loadingTime.trim()) missing.push('상차시간');
+    if (!unloadingTime.trim()) missing.push('하차시간');
+    if (!requester.trim()) missing.push('요청자');
+    if (!originManager.trim()) missing.push('출발지 담당자 이름/전화번호');
+    if (!origin.trim()) missing.push('출발지 업체명/주소');
+    if (waypointItems.length === 0) {
+      if (!waypointManagerChoice) missing.push('경유지 담당자 이름/전화번호');
+      if (!waypointLocationChoice) missing.push('경유지 업체명/주소');
+    } else {
+      if (waypointItems.some((w) => !w.manager.trim())) missing.push('경유지 담당자 이름/전화번호');
+      if (waypointItems.some((w) => !w.value.trim())) missing.push('경유지 업체명/주소');
+    }
+    if (!destinationManager.trim()) missing.push('도착지 담당자 이름/전화번호');
+    if (!destination.trim()) missing.push('도착지 업체명/주소');
+    if (!itemName.trim()) missing.push(effectiveItemNameLabel);
+    if (!requestedTonnage.trim()) missing.push('요청 톤수');
+    if (!vehicleCount.trim() || Number(vehicleCount) < 1) missing.push('차량대수');
+    if (!requestedBodyType.trim()) missing.push('요청 차종');
+
+    if (missing.length > 0) {
+      setSaveError(`필수 항목을 입력(또는 선택)해 주세요: ${missing.join(', ')}`);
+      return;
+    }
+
+    setSaveError('');
+    setShowSaveConfirm(true);
+  };
+
+  const handleConfirmSave = async () => {
+    if (isSaving) return;
+    setSaveError('');
     setIsSaving(true);
     try {
-      const ok = await onSave(
+      const res = await onSave(
         {
           dispatchStatus: editingEntry ? editingEntry.dispatchStatus ?? '' : '배차대기',
-          requestDate,
+          requestDate: requestDate || loadingDate || getTodayIso(),
           loadingDate,
           loadingTime,
-          unloadingDate,
+          unloadingDate: unloadingDate || loadingDate,
           unloadingTime,
           requester: requester.trim() || '미지정',
           contact: '',
@@ -979,12 +1030,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
           loadingMethod: loadingMethod.trim() || '지게차',
           isUrgentException,
           urgentApprover: urgentApprover.trim(),
-          notes: finalNotes,
+          notes: finalNotesPreview,
         },
         editingEntry?.id
       );
+      const ok = typeof res === 'boolean' ? res : res.ok;
       if (ok) {
+        setShowSaveConfirm(false);
         onClose();
+      } else {
+        const errMsg =
+          typeof res === 'object' && res.error
+            ? res.error
+            : '배차 내역 저장에 실패했습니다. 입력 내용을 확인해 주세요.';
+        setSaveError(errMsg);
+        setShowSaveConfirm(false);
       }
     } finally {
       setIsSaving(false);
@@ -992,27 +1052,30 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090b]/80 p-4 overflow-y-auto">
+      <div className="relative bg-[#1c1c1f] border border-[#f2efeb]/25 w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
         {/* Modal Header */}
-        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200 bg-slate-50">
+        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#f2efeb]/15 bg-[#111113] text-[#f2efeb]">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 flex-1 min-w-0">
             <div className="shrink-0">
-              <h2 className="text-base font-bold text-slate-900">
+              <div className="font-mono-tabular uppercase tracking-[0.14em] text-[10px] font-bold text-[#fdba74] leading-none mb-1">
+                Dispatch Order &amp; Load Verification
+              </div>
+              <h2 className="font-display text-base font-extrabold tracking-tight text-[#f2efeb]">
                 {editingEntry ? `배차 내역 수정 · NO.${editingEntry.no}` : '신규 용차 배차 요청 및 표준 적재 검증'}
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-[11px] font-mono-tabular text-[#f2efeb]/60 mt-0.5">
                 1100×1100 PLT 및 지그 치수 기반 권장톤수 자동 산출 · ±1일 동일 노선 중복 감지
               </p>
             </div>
             {previewOverlaps.length > 0 && (
-              <div className="rounded-lg border border-amber-300 bg-amber-50/80 px-3 py-2 space-y-1 lg:max-w-md max-h-20 overflow-y-auto">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
-                  <GitMerge className="w-3.5 h-3.5 shrink-0" />
+              <div className="border border-[#fdba74] bg-[#fdba74]/15 px-3 py-2 space-y-1 lg:max-w-md max-h-20 overflow-y-auto">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#f2efeb]">
+                  <GitMerge className="w-3.5 h-3.5 text-[#fdba74] shrink-0" />
                   ±1일 동일·경유 노선 사전 감지 ({previewOverlaps.length}건)
                 </div>
                 {previewOverlaps.map((ov) => (
-                  <div key={ov.targetId} className="text-[11px] text-amber-800 leading-snug">
+                  <div key={ov.targetId} className="text-[11px] text-[#f2efeb]/85 leading-snug">
                     · {ov.suggestion}
                   </div>
                 ))}
@@ -1023,33 +1086,34 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="닫기"
-            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors shrink-0"
+            className="p-2 border border-[#f2efeb]/20 text-[#f2efeb] hover:bg-[#fdba74] hover:text-[#111113] hover:border-[#fdba74] transition-colors shrink-0"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Mode Switcher & Primary Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2.5 border-b border-slate-200 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2.5 border-b border-[#f2efeb]/15 bg-[#161618]">
           <div className="flex items-center gap-2 shrink-0">
             {activeTab === 'form' && (
               <button
                 type="submit"
                 form="dispatch-request-form"
                 disabled={isSaving}
-                className="px-4 py-1.5 text-xs font-semibold rounded-md bg-blue-900 text-white hover:bg-blue-800 disabled:opacity-60 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] disabled:opacity-60 transition-colors whitespace-nowrap"
               >
+                <Save className="w-3.5 h-3.5" />
                 {isSaving
                   ? '저장 중...'
                   : editingEntry
                     ? '수정 내역 저장'
-                    : '배차 관리대장에 등록'}
+                    : '배차 저장 (내용 확인)'}
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+              className="px-3.5 py-1.5 text-xs font-bold border border-[#f2efeb]/25 bg-[#111113] text-[#f2efeb] hover:bg-[#f2efeb] hover:text-[#111113] transition-colors whitespace-nowrap"
             >
               취소
             </button>
@@ -1059,18 +1123,18 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
             <button
               type="button"
               onClick={handleCopyKakaoOutput}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] hover:border-[#fdba74] transition-colors whitespace-nowrap shrink-0"
             >
-              {copiedKakao ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedKakao ? <Check className="w-3.5 h-3.5 text-[#fdba74]" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedKakao ? '카톡 양식 복사됨' : '현재 입력값 카톡 양식 복사'}
             </button>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+            <div className="flex items-center gap-0.5 p-0.5 bg-[#111113] border border-[#f2efeb]/20">
               <button
                 type="button"
                 onClick={() => setActiveTab('form')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                  activeTab === 'form' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                  activeTab === 'form' ? 'bg-[#fdba74] text-[#111113]' : 'text-[#f2efeb]/65 hover:text-[#f2efeb]'
                 }`}
               >
                 배차 정보 입력 · 적재 검증
@@ -1078,10 +1142,10 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('kakao_paste')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
                   activeTab === 'kakao_paste'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#fdba74] text-[#111113]'
+                    : 'text-[#f2efeb]/65 hover:text-[#f2efeb]'
                 }`}
               >
                 <ClipboardPaste className="w-3.5 h-3.5" />
@@ -1093,19 +1157,19 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
 
         {/* Modal Body */}
         {activeTab === 'kakao_paste' ? (
-          <div className="p-6 space-y-4 overflow-y-auto flex-1">
-            <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3.5 leading-relaxed">
-              카카오톡 <span className="font-semibold text-slate-900">[선행기술팀 배차요청방]</span>에 올라온 표준 양식 메시지를 그대로 복사해 아래에 붙여넣으면 요청자, 상차일, 출발·도착지, PLT 수량, 지그 규격, 중량, 요청톤수가 자동으로 파싱됩니다.
+          <div className="p-6 space-y-4 overflow-y-auto flex-1 bg-[#161618]">
+            <div className="text-xs text-[#f2efeb]/65 bg-[#111113] border border-[#f2efeb]/15 p-3.5 leading-relaxed">
+              카카오톡 <span className="font-bold text-[#f2efeb]">[선행기술팀 배차요청방]</span>에 올라온 표준 양식 메시지를 그대로 복사해 아래에 붙여넣으면 요청자, 상차일, 출발·도착지, PLT 수량, 지그 규격, 중량, 요청톤수가 자동으로 파싱됩니다.
             </div>
             <textarea
               value={kakaoRawText}
               onChange={(e) => setKakaoRawText(e.target.value)}
               rows={12}
               placeholder={KAKAO_BLANK_TEMPLATE}
-              className="w-full rounded-lg border border-slate-300 p-3.5 text-xs font-mono-tabular leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+              className="w-full border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] placeholder:text-[#f2efeb]/35 p-3.5 text-xs font-mono-tabular leading-relaxed focus:outline-none focus:border-[#fdba74]"
             />
             {parseFeedback && (
-              <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+              <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-400/40 px-3 py-2">
                 {parseFeedback}
               </div>
             )}
@@ -1126,23 +1190,29 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
 8) 차종 / 요청 톤수 : 윙바디 / 5톤 ※ 4 PLT 이하 5톤 요청 불가
 9) 상·하차 방식 및 특이사항 : 지게차 / 우천 대비 윙 요청`)
                 }
-                className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md"
+                className="px-3 py-2 text-xs font-bold text-[#f2efeb] bg-[#111113] border border-[#f2efeb]/20 hover:border-[#f2efeb]/60 transition-colors"
               >
                 예시 텍스트 채우기
               </button>
               <button
                 type="button"
                 onClick={handleApplyKakaoParse}
-                className="px-4 py-2 text-xs font-semibold rounded-md bg-blue-900 text-white hover:bg-blue-800 transition-colors"
+                className="px-4 py-2 text-xs font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] transition-colors"
               >
                 양식 자동 분석 및 입력 반영
               </button>
             </div>
           </div>
         ) : (
-          <form id="dispatch-request-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
+          <form id="dispatch-request-form" noValidate onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6 bg-[#161618]">
+            {saveError && (
+              <div className="flex items-start gap-2 text-xs font-bold text-[#fed7aa] bg-[#fdba74]/15 border border-[#fdba74] px-3.5 py-2.5">
+                <AlertTriangle className="w-4 h-4 text-[#fdba74] shrink-0 mt-0.5" />
+                <span>{saveError}</span>
+              </div>
+            )}
             {parseFeedback && (
-              <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5">
+              <div className="text-xs font-semibold text-[#f2efeb] bg-[#111113] border border-[#f2efeb]/25 px-3.5 py-2.5">
                 {parseFeedback}
               </div>
             )}
@@ -1155,17 +1225,19 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
 
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">상차일 *</label>
+                      <label className="block text-xs font-bold text-[#f2efeb] mb-1">상차일 *</label>
                       <input
                         type="date"
                         required
                         value={loadingDate}
                         onChange={(e) => setLoadingDate(e.target.value)}
-                        className="w-full h-9 px-2.5 text-xs font-mono-tabular rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                        className={`w-full h-9 px-2.5 text-xs font-mono-tabular border ${
+                          !loadingDate.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                        }`}
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">상차시간</label>
+                      <label className="block text-xs font-bold text-[#f2efeb] mb-1">상차시간 *</label>
                       <select
                         value={isCustomLoadingTime ? '__CUSTOM__' : loadingTime}
                         onChange={(e) => {
@@ -1180,8 +1252,13 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             setLoadingTime(val);
                           }
                         }}
-                        className="w-full h-9 px-2 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                        className={`w-full h-9 px-2 text-xs border ${
+                          !isCustomLoadingTime && !loadingTime.trim()
+                            ? REQUIRED_EMPTY_FIELD_CLASS
+                            : FILLED_FIELD_CLASS
+                        }`}
                       >
+                        <option value="">상차시간 선택</option>
                         {LOADING_TIME_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
@@ -1195,12 +1272,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                           value={loadingTime}
                           onChange={(e) => setLoadingTime(e.target.value)}
                           placeholder="예: 오전 09시 30분, 시간협의"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                          className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                            !loadingTime.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                          }`}
                         />
                       )}
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">하차시간</label>
+                      <label className="block text-xs font-bold text-[#f2efeb] mb-1">하차시간 *</label>
                       <select
                         value={isCustomUnloadingTime ? '__CUSTOM__' : unloadingTime}
                         onChange={(e) => {
@@ -1215,8 +1294,13 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             setUnloadingTime(val);
                           }
                         }}
-                        className="w-full h-9 px-2 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                        className={`w-full h-9 px-2 text-xs border ${
+                          !isCustomUnloadingTime && !unloadingTime.trim()
+                            ? REQUIRED_EMPTY_FIELD_CLASS
+                            : FILLED_FIELD_CLASS
+                        }`}
                       >
+                        <option value="">하차시간 선택</option>
                         <option value="선택없음">선택없음</option>
                         {HOURLY_TIME_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -1231,19 +1315,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                           value={unloadingTime}
                           onChange={(e) => setUnloadingTime(e.target.value)}
                           placeholder="예: 14시 30분, 도착협의"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                          className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                            !unloadingTime.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                          }`}
                         />
                       )}
                     </div>
                     <div>
                       <div className="flex items-center justify-between gap-1 mb-1">
-                        <label className="block text-xs font-medium text-slate-700">
+                        <label className="block text-xs font-bold text-[#f2efeb]">
                           요청자 *
                         </label>
                         <button
                           type="button"
                           onClick={() => setShowRequesterManager((v) => !v)}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
+                          className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#f2efeb]/80 hover:text-[#fdba74]"
                         >
                           <Settings2 className="w-3 h-3" />
                           {showRequesterManager ? '닫기' : '관리'}
@@ -1264,7 +1350,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             setRequester(val);
                           }
                         }}
-                        className="w-full h-9 px-2 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                        className={`w-full h-9 px-2 text-xs border ${
+                          !isCustomRequester && !requester.trim()
+                            ? REQUIRED_EMPTY_FIELD_CLASS
+                            : FILLED_FIELD_CLASS
+                        }`}
                       >
                         <option value="">요청자 선택</option>
                         {effectiveRequesters.map((req) => (
@@ -1281,19 +1371,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                           value={requester}
                           onChange={(e) => setRequester(e.target.value)}
                           placeholder="예: 이찬호 매니저"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                          className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                            !requester.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                          }`}
                         />
                       )}
                     </div>
                   </div>
 
                   {showRequesterManager && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                    <div className="border border-[#f2efeb]/25 bg-[#111113] p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-blue-950">
+                        <span className="text-xs font-bold text-[#f2efeb]">
                           요청자 항목 관리 (추가 · 수정 · 삭제)
                         </span>
-                        <span className="text-[11px] text-slate-500">저장 시 전체 기기 공통 적용</span>
+                        <span className="text-[11px] text-[#f2efeb]/55">저장 시 전체 기기 공통 적용</span>
                       </div>
                       <div className="flex gap-2">
                         <input
@@ -1307,12 +1399,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             }
                           }}
                           placeholder="예: 이름/직급/업체명/주소/전화번호"
-                          className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                          className="flex-1 h-8 px-2.5 text-xs border border-[#f2efeb]/20 bg-[#1c1c1f] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
                         />
                         <button
                           type="button"
                           onClick={() => void handleAddRequesterPreset()}
-                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
+                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] transition-colors shrink-0"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           추가
@@ -1322,7 +1414,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                         {effectiveRequesters.map((item, idx) => (
                           <div
                             key={`${item}-${idx}`}
-                            className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                            className="flex items-center justify-between gap-1.5 bg-[#1c1c1f] border border-[#f2efeb]/15 px-2.5 py-1.5 text-xs"
                           >
                             {editingReqIdx === idx ? (
                               <>
@@ -1336,12 +1428,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       void handleSaveEditedRequesterPreset(idx);
                                     }
                                   }}
-                                  className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
+                                  className="flex-1 min-w-0 h-7 px-2 text-xs border border-[#fdba74] bg-[#111113] text-[#f2efeb] focus:outline-none"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => void handleSaveEditedRequesterPreset(idx)}
-                                  className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                                  className="px-2 h-7 text-[11px] font-bold bg-[#fdba74] text-[#111113] shrink-0"
                                 >
                                   저장
                                 </button>
@@ -1351,14 +1443,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                     setEditingReqIdx(null);
                                     setEditingReqValue('');
                                   }}
-                                  className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
+                                  className="px-2 h-7 text-[11px] border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb]/70 shrink-0"
                                 >
                                   취소
                                 </button>
                               </>
                             ) : (
                               <>
-                                <span className="truncate text-slate-800 font-medium">{item}</span>
+                                <span className="truncate text-[#f2efeb] font-medium">{item}</span>
                                 <div className="flex items-center gap-1 shrink-0">
                                   <button
                                     type="button"
@@ -1367,7 +1459,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       setEditingReqValue(item);
                                     }}
                                     title="수정"
-                                    className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
+                                    className="p-1 text-[#f2efeb]/60 hover:text-[#f2efeb] hover:bg-[#f2efeb]/10"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
@@ -1375,7 +1467,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                     type="button"
                                     onClick={() => void handleDeleteRequesterPreset(idx)}
                                     title="삭제"
-                                    className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                                    className="p-1 text-[#f2efeb]/60 hover:text-[#fdba74] hover:bg-[#f2efeb]/10"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1390,25 +1482,25 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                 </div>
 
                 {/* Section 2: Route */}
-                <div className="space-y-2.5">
+                <div className="space-y-2.5 pt-2 border-t border-[#f2efeb]/15">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-800">
+                    <span className="text-xs font-extrabold text-[#f2efeb]">
                       운송 노선 (출발지 · 경유지 · 도착지)
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setShowSiteManagerPanel((v) => !v)}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-800 hover:text-blue-950"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#f2efeb]/80 hover:text-[#fdba74]"
                       >
                         <Settings2 className="w-3.5 h-3.5" />
                         {showSiteManagerPanel ? '담당자 이름/전화번호 닫기' : '담당자 이름/전화번호 등록'}
                       </button>
-                      <span className="text-slate-300 text-xs" aria-hidden="true">|</span>
+                      <span className="text-[#f2efeb]/20 text-xs" aria-hidden="true">|</span>
                       <button
                         type="button"
                         onClick={() => setShowLocationPanel((v) => !v)}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-800 hover:text-blue-950"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#f2efeb]/80 hover:text-[#fdba74]"
                       >
                         <Settings2 className="w-3.5 h-3.5" />
                         {showLocationPanel ? '업체명/주소 닫기' : '업체명/주소 등록'}
@@ -1418,11 +1510,16 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
 
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">출발지 *</label>
+                      <label className="block text-xs font-bold text-[#f2efeb] mb-1">출발지 *</label>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
-                          <span className="block text-[11px] text-slate-500 mb-1">담당자 이름/전화번호</span>
+                          <span className="block text-[11px] text-[#f2efeb]/60 mb-1">담당자 이름/전화번호 *</span>
                           <select
+                            ref={(el) => {
+                              if (el && !isCustomOriginManager && !originManager) {
+                                el.selectedIndex = -1;
+                              }
+                            }}
                             aria-label="출발지 담당자 이름/전화번호"
                             value={isCustomOriginManager ? '__CUSTOM__' : originManager}
                             onChange={(e) => {
@@ -1437,9 +1534,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                 setOriginManager(val);
                               }
                             }}
-                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                            className={`w-full h-9 px-2.5 text-xs border ${
+                              !isCustomOriginManager && !originManager.trim()
+                                ? REQUIRED_EMPTY_FIELD_CLASS
+                                : FILLED_FIELD_CLASS
+                            }`}
                           >
-                            <option value="">담당자 이름/전화번호 선택</option>
                             {effectiveSiteManagers.map((person) => (
                               <option key={person} value={person}>
                                 {person}
@@ -1453,13 +1553,20 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                               value={originManager}
                               onChange={(e) => setOriginManager(e.target.value)}
                               placeholder="예: 홍길동 / 010-1234-5678"
-                              className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                              className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                                !originManager.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                              }`}
                             />
                           )}
                         </div>
                         <div>
-                          <span className="block text-[11px] text-slate-500 mb-1">업체명/주소 *</span>
+                          <span className="block text-[11px] text-[#f2efeb]/60 mb-1">업체명/주소 *</span>
                           <select
+                            ref={(el) => {
+                              if (el && !isCustomOrigin && !origin) {
+                                el.selectedIndex = -1;
+                              }
+                            }}
                             aria-label="출발지 업체명/주소"
                             required={!isCustomOrigin}
                             value={isCustomOrigin ? '__CUSTOM__' : origin}
@@ -1475,9 +1582,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                 setOrigin(val);
                               }
                             }}
-                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                            className={`w-full h-9 px-2.5 text-xs border ${
+                              !isCustomOrigin && !origin.trim()
+                                ? REQUIRED_EMPTY_FIELD_CLASS
+                                : FILLED_FIELD_CLASS
+                            }`}
                           >
-                            <option value="">업체명/주소 선택</option>
                             {effectiveLocations.map((loc) => (
                               <option key={loc} value={loc}>
                                 {loc}
@@ -1493,7 +1603,9 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                               value={origin}
                               onChange={(e) => setOrigin(e.target.value)}
                               placeholder="출발지 업체명/주소 입력"
-                              className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                              className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                                !origin.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                              }`}
                             />
                           )}
                         </div>
@@ -1501,8 +1613,8 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                     </div>
                     <div>
                       <div className="flex items-center justify-between gap-1 mb-1">
-                        <label className="block text-xs font-medium text-slate-700">
-                          경유지 {waypointItems.length > 0 ? `(${waypointItems.length}곳)` : '(없으면 -)'}
+                        <label className="block text-xs font-bold text-[#f2efeb]">
+                          경유지 * {waypointItems.length > 0 ? `(${waypointItems.length}곳)` : '(없으면 없음(-))'}
                         </label>
                         <button
                           type="button"
@@ -1517,7 +1629,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                               },
                             ]);
                           }}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
+                          className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#f2efeb]/80 hover:text-[#fdba74]"
                         >
                           <Plus className="w-3 h-3" />
                           추가
@@ -1526,13 +1638,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                       {waypointItems.length === 0 ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
-                            <span className="block text-[11px] text-slate-500 mb-1">담당자 이름/전화번호</span>
+                            <span className="block text-[11px] text-[#f2efeb]/60 mb-1">담당자 이름/전화번호 *</span>
                             <select
+                              ref={(el) => {
+                                if (el && !waypointManagerChoice) {
+                                  el.selectedIndex = -1;
+                                }
+                              }}
                               aria-label="경유지 담당자 이름/전화번호"
-                              value="-"
+                              value={waypointManagerChoice}
                               onChange={(e) => {
                                 const val = e.target.value;
-                                if (val === '-') return;
+                                if (val === '' || val === '-') {
+                                  setWaypointManagerChoice(val);
+                                  return;
+                                }
                                 setWaypointItems([
                                   {
                                     manager: val === '__CUSTOM__' ? '' : val,
@@ -1542,7 +1662,9 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                   },
                                 ]);
                               }}
-                              className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                              className={`w-full h-9 px-2.5 text-xs border ${
+                                !waypointManagerChoice ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                              }`}
                             >
                               <option value="-">없음 (-)</option>
                               {effectiveSiteManagers.map((person) => (
@@ -1554,13 +1676,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             </select>
                           </div>
                           <div>
-                            <span className="block text-[11px] text-slate-500 mb-1">업체명/주소</span>
+                            <span className="block text-[11px] text-[#f2efeb]/60 mb-1">업체명/주소 *</span>
                             <select
+                              ref={(el) => {
+                                if (el && !waypointLocationChoice) {
+                                  el.selectedIndex = -1;
+                                }
+                              }}
                               aria-label="경유지 업체명/주소"
-                              value="-"
+                              value={waypointLocationChoice}
                               onChange={(e) => {
                                 const val = e.target.value;
-                                if (val === '-') return;
+                                if (val === '' || val === '-') {
+                                  setWaypointLocationChoice(val);
+                                  return;
+                                }
                                 setWaypointItems([
                                   {
                                     manager: '',
@@ -1570,7 +1700,9 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                   },
                                 ]);
                               }}
-                              className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                              className={`w-full h-9 px-2.5 text-xs border ${
+                                !waypointLocationChoice ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                              }`}
                             >
                               <option value="-">없음 (-)</option>
                               {effectiveLocations.map((loc) => (
@@ -1588,13 +1720,13 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             <div key={idx} className="space-y-1.5">
                               <div className="flex items-start gap-2">
                                 {waypointItems.length > 1 && (
-                                  <span className="text-[11px] font-mono-tabular font-semibold text-slate-500 w-4 shrink-0 text-center pt-7">
+                                  <span className="text-[11px] font-mono-tabular font-semibold text-[#f2efeb]/60 w-4 shrink-0 text-center pt-7">
                                     {idx + 1}
                                   </span>
                                 )}
                                 <div className="flex-1 min-w-0 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                   <div>
-                                    <span className="block text-[11px] text-slate-500 mb-1">담당자 이름/전화번호</span>
+                                    <span className="block text-[11px] text-[#f2efeb]/60 mb-1">담당자 이름/전화번호 *</span>
                                     <select
                                       aria-label={`경유지 ${idx + 1} 담당자 이름/전화번호`}
                                       value={wp.isCustomManager ? '__CUSTOM__' : wp.manager}
@@ -1616,7 +1748,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                           })
                                         );
                                       }}
-                                      className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                                      className={`w-full h-9 px-2.5 text-xs border ${
+                                        !wp.isCustomManager && !wp.manager.trim()
+                                          ? REQUIRED_EMPTY_FIELD_CLASS
+                                          : FILLED_FIELD_CLASS
+                                      }`}
                                     >
                                       <option value="">담당자 이름/전화번호 선택</option>
                                       {effectiveSiteManagers.map((person) => (
@@ -1639,12 +1775,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                           );
                                         }}
                                         placeholder={`경유지 ${idx + 1} 담당자 이름/전화번호 입력`}
-                                        className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                                        className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                                          !wp.manager.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                                        }`}
                                       />
                                     )}
                                   </div>
                                   <div>
-                                    <span className="block text-[11px] text-slate-500 mb-1">업체명/주소</span>
+                                    <span className="block text-[11px] text-[#f2efeb]/60 mb-1">업체명/주소 *</span>
                                     <select
                                       aria-label={`경유지 ${idx + 1} 업체명/주소`}
                                       value={wp.isCustom ? '__CUSTOM__' : wp.value}
@@ -1666,7 +1804,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                           })
                                         );
                                       }}
-                                      className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                                      className={`w-full h-9 px-2.5 text-xs border ${
+                                        !wp.isCustom && !wp.value.trim()
+                                          ? REQUIRED_EMPTY_FIELD_CLASS
+                                          : FILLED_FIELD_CLASS
+                                      }`}
                                     >
                                       <option value="">업체명/주소 선택</option>
                                       {effectiveLocations.map((loc) => (
@@ -1690,19 +1832,28 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                           );
                                         }}
                                         placeholder={`경유지 ${idx + 1} 업체명/주소 입력`}
-                                        className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                                        className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                                          !wp.value.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                                        }`}
                                       />
                                     )}
                                   </div>
                                 </div>
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setWaypointItems((prev) => prev.filter((_, i) => i !== idx))
-                                  }
+                                  onClick={() => {
+                                    setWaypointItems((prev) => {
+                                      const next = prev.filter((_, i) => i !== idx);
+                                      if (next.length === 0) {
+                                        setWaypointManagerChoice('');
+                                        setWaypointLocationChoice('');
+                                      }
+                                      return next;
+                                    });
+                                  }}
                                   title="경유지 삭제"
                                   aria-label={`경유지 ${idx + 1} 삭제`}
-                                  className="mt-5 h-9 px-2 text-slate-400 hover:text-red-600 hover:bg-red-50 border border-slate-200 rounded-md transition-colors shrink-0"
+                                  className="mt-5 h-9 px-2 text-[#f2efeb]/60 hover:text-[#fdba74] hover:bg-[#fdba74]/15 border border-[#f2efeb]/20 bg-[#111113] transition-colors shrink-0"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1713,11 +1864,16 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                       )}
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">도착지 *</label>
+                      <label className="block text-xs font-bold text-[#f2efeb] mb-1">도착지 *</label>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
-                          <span className="block text-[11px] text-slate-500 mb-1">담당자 이름/전화번호</span>
+                          <span className="block text-[11px] text-[#f2efeb]/60 mb-1">담당자 이름/전화번호 *</span>
                           <select
+                            ref={(el) => {
+                              if (el && !isCustomDestinationManager && !destinationManager) {
+                                el.selectedIndex = -1;
+                              }
+                            }}
                             aria-label="도착지 담당자 이름/전화번호"
                             value={isCustomDestinationManager ? '__CUSTOM__' : destinationManager}
                             onChange={(e) => {
@@ -1732,9 +1888,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                 setDestinationManager(val);
                               }
                             }}
-                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                            className={`w-full h-9 px-2.5 text-xs border ${
+                              !isCustomDestinationManager && !destinationManager.trim()
+                                ? REQUIRED_EMPTY_FIELD_CLASS
+                                : FILLED_FIELD_CLASS
+                            }`}
                           >
-                            <option value="">담당자 이름/전화번호 선택</option>
                             {effectiveSiteManagers.map((person) => (
                               <option key={person} value={person}>
                                 {person}
@@ -1748,13 +1907,20 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                               value={destinationManager}
                               onChange={(e) => setDestinationManager(e.target.value)}
                               placeholder="예: 홍길동 / 010-1234-5678"
-                              className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                              className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                                !destinationManager.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                              }`}
                             />
                           )}
                         </div>
                         <div>
-                          <span className="block text-[11px] text-slate-500 mb-1">업체명/주소 *</span>
+                          <span className="block text-[11px] text-[#f2efeb]/60 mb-1">업체명/주소 *</span>
                           <select
+                            ref={(el) => {
+                              if (el && !isCustomDestination && !destination) {
+                                el.selectedIndex = -1;
+                              }
+                            }}
                             aria-label="도착지 업체명/주소"
                             required={!isCustomDestination}
                             value={isCustomDestination ? '__CUSTOM__' : destination}
@@ -1770,9 +1936,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                 setDestination(val);
                               }
                             }}
-                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                            className={`w-full h-9 px-2.5 text-xs border ${
+                              !isCustomDestination && !destination.trim()
+                                ? REQUIRED_EMPTY_FIELD_CLASS
+                                : FILLED_FIELD_CLASS
+                            }`}
                           >
-                            <option value="">업체명/주소 선택</option>
                             {effectiveLocations.map((loc) => (
                               <option key={loc} value={loc}>
                                 {loc}
@@ -1788,7 +1957,9 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                               value={destination}
                               onChange={(e) => setDestination(e.target.value)}
                               placeholder="도착지 업체명/주소 입력"
-                              className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                              className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                                !destination.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                              }`}
                             />
                           )}
                         </div>
@@ -1802,12 +1973,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                   </div>
 
                   {showSiteManagerPanel && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                    <div className="border border-[#f2efeb]/25 bg-[#111113] p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-blue-950">
+                        <span className="text-xs font-bold text-[#f2efeb]">
                           담당자 이름/전화번호 관리 (출발·경유·도착 공통)
                         </span>
-                        <span className="text-[11px] text-slate-500">출발·경유·도착지 동시 반영</span>
+                        <span className="text-[11px] text-[#f2efeb]/55">출발·경유·도착지 동시 반영</span>
                       </div>
                         <div className="flex gap-2">
                           <input
@@ -1821,12 +1992,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                               }
                             }}
                             placeholder="예: 홍길동 / 010-1234-5678"
-                            className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                            className="flex-1 h-8 px-2.5 text-xs border border-[#f2efeb]/20 bg-[#1c1c1f] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
                           />
                           <button
                             type="button"
                             onClick={() => void handleAddSiteManagerPreset()}
-                            className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
+                            className="inline-flex items-center gap-1 px-3 h-8 text-xs font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] transition-colors shrink-0"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             추가
@@ -1836,7 +2007,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                           {effectiveSiteManagers.map((mgr, idx) => (
                             <div
                               key={`${mgr}-${idx}`}
-                              className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                              className="flex items-center justify-between gap-1.5 bg-[#1c1c1f] border border-[#f2efeb]/15 px-2.5 py-1.5 text-xs"
                             >
                               {editingSiteMgrIdx === idx ? (
                                 <>
@@ -1850,12 +2021,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                         void handleSaveEditedSiteManagerPreset(idx);
                                       }
                                     }}
-                                    className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
+                                    className="flex-1 min-w-0 h-7 px-2 text-xs border border-[#fdba74] bg-[#111113] text-[#f2efeb] focus:outline-none"
                                   />
                                   <button
                                     type="button"
                                     onClick={() => void handleSaveEditedSiteManagerPreset(idx)}
-                                    className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                                    className="px-2 h-7 text-[11px] font-bold bg-[#fdba74] text-[#111113] shrink-0"
                                   >
                                     저장
                                   </button>
@@ -1865,14 +2036,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       setEditingSiteMgrIdx(null);
                                       setEditingSiteMgrValue('');
                                     }}
-                                    className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
+                                    className="px-2 h-7 text-[11px] border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb]/70 shrink-0"
                                   >
                                     취소
                                   </button>
                                 </>
                               ) : (
                                 <>
-                                  <span className="truncate text-slate-800 font-medium">{mgr}</span>
+                                  <span className="truncate text-[#f2efeb] font-medium">{mgr}</span>
                                   <div className="flex items-center gap-1 shrink-0">
                                     <button
                                       type="button"
@@ -1881,7 +2052,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                         setEditingSiteMgrValue(mgr);
                                       }}
                                       title="수정"
-                                      className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
+                                      className="p-1 text-[#f2efeb]/60 hover:text-[#f2efeb] hover:bg-[#f2efeb]/10"
                                     >
                                       <Pencil className="w-3.5 h-3.5" />
                                     </button>
@@ -1889,7 +2060,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       type="button"
                                       onClick={() => void handleDeleteSiteManagerPreset(idx)}
                                       title="삭제"
-                                      className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                                      className="p-1 text-[#f2efeb]/60 hover:text-[#fdba74] hover:bg-[#f2efeb]/10"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>
@@ -1903,12 +2074,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                   )}
 
                   {showLocationPanel && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                    <div className="border border-[#f2efeb]/25 bg-[#111113] p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-blue-950">
+                        <span className="text-xs font-bold text-[#f2efeb]">
                           업체명/주소 관리 (출발·경유·도착 공통)
                         </span>
-                        <span className="text-[11px] text-slate-500">출발·경유·도착지 동시 반영</span>
+                        <span className="text-[11px] text-[#f2efeb]/55">출발·경유·도착지 동시 반영</span>
                       </div>
                         <div className="flex gap-2">
                           <input
@@ -1922,12 +2093,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                               }
                             }}
                             placeholder="예: 업체명 / 주소 입력"
-                            className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                            className="flex-1 h-8 px-2.5 text-xs border border-[#f2efeb]/20 bg-[#1c1c1f] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
                           />
                           <button
                             type="button"
                             onClick={() => void handleAddLocationPreset()}
-                            className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
+                            className="inline-flex items-center gap-1 px-3 h-8 text-xs font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] transition-colors shrink-0"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             추가
@@ -1937,7 +2108,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                           {effectiveLocations.map((loc, idx) => (
                             <div
                               key={`${loc}-${idx}`}
-                              className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                              className="flex items-center justify-between gap-1.5 bg-[#1c1c1f] border border-[#f2efeb]/15 px-2.5 py-1.5 text-xs"
                             >
                               {editingLocIdx === idx ? (
                                 <>
@@ -1951,12 +2122,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                         void handleSaveEditedLocationPreset(idx);
                                       }
                                     }}
-                                    className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
+                                    className="flex-1 min-w-0 h-7 px-2 text-xs border border-[#fdba74] bg-[#111113] text-[#f2efeb] focus:outline-none"
                                   />
                                   <button
                                     type="button"
                                     onClick={() => void handleSaveEditedLocationPreset(idx)}
-                                    className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                                    className="px-2 h-7 text-[11px] font-bold bg-[#fdba74] text-[#111113] shrink-0"
                                   >
                                     저장
                                   </button>
@@ -1966,14 +2137,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       setEditingLocIdx(null);
                                       setEditingLocValue('');
                                     }}
-                                    className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
+                                    className="px-2 h-7 text-[11px] border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb]/70 shrink-0"
                                   >
                                     취소
                                   </button>
                                 </>
                               ) : (
                                 <>
-                                  <span className="truncate text-slate-800 font-medium">{loc}</span>
+                                  <span className="truncate text-[#f2efeb] font-medium">{loc}</span>
                                   <div className="flex items-center gap-1 shrink-0">
                                     <button
                                       type="button"
@@ -1982,7 +2153,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                         setEditingLocValue(loc);
                                       }}
                                       title="수정"
-                                      className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
+                                      className="p-1 text-[#f2efeb]/60 hover:text-[#f2efeb] hover:bg-[#f2efeb]/10"
                                     >
                                       <Pencil className="w-3.5 h-3.5" />
                                     </button>
@@ -1990,7 +2161,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       type="button"
                                       onClick={() => void handleDeleteLocationPreset(idx)}
                                       title="삭제"
-                                      className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                                      className="p-1 text-[#f2efeb]/60 hover:text-[#fdba74] hover:bg-[#f2efeb]/10"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>
@@ -2005,7 +2176,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                 </div>
 
                 {/* Section 3: Cargo Details (Total Weight Removed) */}
-                <div className="space-y-3">
+                <div className="space-y-3 pt-2 border-t border-[#f2efeb]/15">
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                     <div className="sm:col-span-12">
                       <div className="flex items-center justify-between gap-2 mb-1">
@@ -2022,12 +2193,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                 }
                               }}
                               placeholder="항목 이름 입력"
-                              className="h-6 px-2 text-xs rounded border border-blue-400 bg-white focus:outline-none flex-1 max-w-xs"
+                              className="h-6 px-2 text-xs border border-[#fdba74] bg-[#111113] text-[#f2efeb] focus:outline-none flex-1 max-w-xs"
                             />
                             <button
                               type="button"
                               onClick={() => void handleSaveItemNameLabel()}
-                              className="px-2 h-6 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                              className="px-2 h-6 text-[11px] font-bold bg-[#fdba74] text-[#111113] shrink-0"
                             >
                               저장
                             </button>
@@ -2037,14 +2208,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                 setIsEditingItemNameLabel(false);
                                 setItemNameLabelDraft(effectiveItemNameLabel);
                               }}
-                              className="px-2 h-6 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
+                              className="px-2 h-6 text-[11px] border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb]/70 shrink-0"
                             >
                               취소
                             </button>
                           </div>
                         ) : (
                           <>
-                            <label className="block text-xs font-medium text-slate-700">
+                            <label className="block text-xs font-bold text-[#f2efeb]">
                               {effectiveItemNameLabel} *
                             </label>
                             <button
@@ -2053,7 +2224,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                 setItemNameLabelDraft(effectiveItemNameLabel);
                                 setIsEditingItemNameLabel(true);
                               }}
-                              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950 shrink-0"
+                              className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#f2efeb]/80 hover:text-[#fdba74] shrink-0"
                             >
                               <Pencil className="w-3 h-3" />
                               이름변경
@@ -2067,18 +2238,20 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                         value={itemName}
                         onChange={(e) => setItemName(e.target.value)}
                         placeholder="예: NQ6e RECL 부품, 리벳팅 지그"
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-yellow-400 bg-yellow-100 focus:bg-yellow-50 focus:outline-none focus:border-yellow-600"
+                        className={`w-full h-9 px-2.5 text-xs border ${
+                          !itemName.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                        }`}
                       />
                     </div>
                   </div>
 
                   {showCategoryManager && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                    <div className="border border-[#f2efeb]/25 bg-[#111113] p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-blue-950">
+                        <span className="text-xs font-bold text-[#f2efeb]">
                           품목구분 항목 관리 (추가 · 수정 · 삭제)
                         </span>
-                        <span className="text-[11px] text-slate-500">저장 시 전체 기기 공통 적용</span>
+                        <span className="text-[11px] text-[#f2efeb]/55">저장 시 전체 기기 공통 적용</span>
                       </div>
                       <div className="flex gap-2">
                         <input
@@ -2092,12 +2265,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             }
                           }}
                           placeholder="새 품목구분 입력 (예: 시작품, 금형)"
-                          className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                          className="flex-1 h-8 px-2.5 text-xs border border-[#f2efeb]/20 bg-[#1c1c1f] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
                         />
                         <button
                           type="button"
                           onClick={() => void handleAddCategoryPreset()}
-                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
+                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] transition-colors shrink-0"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           추가
@@ -2107,7 +2280,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                         {effectiveCategories.map((cat, idx) => (
                           <div
                             key={`${cat}-${idx}`}
-                            className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                            className="flex items-center justify-between gap-1.5 bg-[#1c1c1f] border border-[#f2efeb]/15 px-2.5 py-1.5 text-xs"
                           >
                             {editingCatIdx === idx ? (
                               <>
@@ -2121,12 +2294,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       void handleSaveEditedCategoryPreset(idx);
                                     }
                                   }}
-                                  className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
+                                  className="flex-1 min-w-0 h-7 px-2 text-xs border border-[#fdba74] bg-[#111113] text-[#f2efeb] focus:outline-none"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => void handleSaveEditedCategoryPreset(idx)}
-                                  className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                                  className="px-2 h-7 text-[11px] font-bold bg-[#fdba74] text-[#111113] shrink-0"
                                 >
                                   저장
                                 </button>
@@ -2136,14 +2309,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                     setEditingCatIdx(null);
                                     setEditingCatValue('');
                                   }}
-                                  className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
+                                  className="px-2 h-7 text-[11px] border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb]/70 shrink-0"
                                 >
                                   취소
                                 </button>
                               </>
                             ) : (
                               <>
-                                <span className="truncate text-slate-800 font-medium">{cat}</span>
+                                <span className="truncate text-[#f2efeb] font-medium">{cat}</span>
                                 <div className="flex items-center gap-1 shrink-0">
                                   <button
                                     type="button"
@@ -2152,7 +2325,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       setEditingCatValue(cat);
                                     }}
                                     title="수정"
-                                    className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
+                                    className="p-1 text-[#f2efeb]/60 hover:text-[#f2efeb] hover:bg-[#f2efeb]/10"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
@@ -2160,7 +2333,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                     type="button"
                                     onClick={() => void handleDeleteCategoryPreset(idx)}
                                     title="삭제"
-                                    className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                                    className="p-1 text-[#f2efeb]/60 hover:text-[#fdba74] hover:bg-[#f2efeb]/10"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -2177,21 +2350,26 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                 {/* Section 4 moved to Right Column above auto-calculation result */}
 
                 {/* Section 5: Tonnage, Vehicle Count & Body Type Selection */}
-                <div className="space-y-3">
+                <div className="space-y-3 pt-2 border-t border-[#f2efeb]/15">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <div className="flex items-center justify-between gap-1 mb-1">
-                        <label className="block text-xs font-medium text-slate-700">요청 톤수</label>
+                        <label className="block text-xs font-bold text-[#f2efeb]">요청 톤수 *</label>
                         <button
                           type="button"
                           onClick={() => setShowTonnageManager((v) => !v)}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
+                          className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#f2efeb]/80 hover:text-[#fdba74]"
                         >
                           <Settings2 className="w-3 h-3" />
                           {showTonnageManager ? '닫기' : '관리'}
                         </button>
                       </div>
                       <select
+                        ref={(el) => {
+                          if (el && !isCustomTonnage && !requestedTonnage) {
+                            el.selectedIndex = -1;
+                          }
+                        }}
                         value={isCustomTonnage ? '__CUSTOM__' : requestedTonnage}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -2205,7 +2383,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             setRequestedTonnage(val);
                           }
                         }}
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                        className={`w-full h-9 px-2.5 text-xs border ${
+                          !isCustomTonnage && !requestedTonnage.trim()
+                            ? REQUIRED_EMPTY_FIELD_CLASS
+                            : FILLED_FIELD_CLASS
+                        }`}
                       >
                         {effectiveTonnages.map((t) => (
                           <option key={t} value={t}>
@@ -2221,35 +2403,47 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                           value={requestedTonnage}
                           onChange={(e) => setRequestedTonnage(e.target.value)}
                           placeholder="예: 11톤, 1.4톤, 다마스"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                          className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                            !requestedTonnage.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                          }`}
                         />
                       )}
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">차량대수 (대)</label>
+                      <label className="block text-xs font-bold text-[#f2efeb] mb-1">차량대수 (대) *</label>
                       <input
                         type="number"
                         min={1}
                         max={99}
                         required
                         value={vehicleCount}
-                        onChange={(e) => setVehicleCount(Number(e.target.value))}
-                        className="w-full h-9 px-2.5 text-xs font-mono-tabular text-right rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                        onChange={(e) => setVehicleCount(e.target.value)}
+                        placeholder="대수 입력 (예: 1)"
+                        className={`w-full h-9 px-2.5 text-xs font-mono-tabular text-right border ${
+                          !vehicleCount.trim() || Number(vehicleCount) < 1
+                            ? REQUIRED_EMPTY_FIELD_CLASS
+                            : FILLED_FIELD_CLASS
+                        }`}
                       />
                     </div>
                     <div>
                       <div className="flex items-center justify-between gap-1 mb-1">
-                        <label className="block text-xs font-medium text-slate-700">요청 차종</label>
+                        <label className="block text-xs font-bold text-[#f2efeb]">요청 차종 *</label>
                         <button
                           type="button"
                           onClick={() => setShowBodyTypeManager((v) => !v)}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
+                          className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#f2efeb]/80 hover:text-[#fdba74]"
                         >
                           <Settings2 className="w-3 h-3" />
                           {showBodyTypeManager ? '닫기' : '관리'}
                         </button>
                       </div>
                       <select
+                        ref={(el) => {
+                          if (el && !isCustomBodyType && !requestedBodyType) {
+                            el.selectedIndex = -1;
+                          }
+                        }}
                         value={isCustomBodyType ? '__CUSTOM__' : requestedBodyType}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -2263,7 +2457,11 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             setRequestedBodyType(val);
                           }
                         }}
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                        className={`w-full h-9 px-2.5 text-xs border ${
+                          !isCustomBodyType && !requestedBodyType.trim()
+                            ? REQUIRED_EMPTY_FIELD_CLASS
+                            : FILLED_FIELD_CLASS
+                        }`}
                       >
                         {effectiveBodyTypes.map((bt) => (
                           <option key={bt} value={bt}>
@@ -2279,19 +2477,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                           value={requestedBodyType}
                           onChange={(e) => setRequestedBodyType(e.target.value)}
                           placeholder="예: 탑차, 리프트, 무진동, 호루"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
+                          className={`mt-1.5 w-full h-9 px-2.5 text-xs border ${
+                            !requestedBodyType.trim() ? REQUIRED_EMPTY_FIELD_CLASS : FILLED_FIELD_CLASS
+                          }`}
                         />
                       )}
                     </div>
                   </div>
 
                   {showTonnageManager && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                    <div className="border border-[#f2efeb]/25 bg-[#111113] p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-blue-950">
+                        <span className="text-xs font-bold text-[#f2efeb]">
                           요청 · 확정 톤수 공통 항목 관리 (추가 · 수정 · 삭제)
                         </span>
-                        <span className="text-[11px] text-slate-500">요청 톤수 · 확정 톤수 동시 반영 (전체 기기 공통)</span>
+                        <span className="text-[11px] text-[#f2efeb]/55">요청 톤수 · 확정 톤수 동시 반영 (전체 기기 공통)</span>
                       </div>
                       <div className="flex gap-2">
                         <input
@@ -2305,12 +2505,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             }
                           }}
                           placeholder="새 톤수 입력 (예: 11톤, 1.4톤, 다마스)"
-                          className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                          className="flex-1 h-8 px-2.5 text-xs border border-[#f2efeb]/20 bg-[#1c1c1f] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
                         />
                         <button
                           type="button"
                           onClick={() => void handleAddTonnagePreset()}
-                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
+                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] transition-colors shrink-0"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           추가
@@ -2320,7 +2520,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                         {effectiveTonnages.map((ton, idx) => (
                           <div
                             key={`${ton}-${idx}`}
-                            className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                            className="flex items-center justify-between gap-1.5 bg-[#1c1c1f] border border-[#f2efeb]/15 px-2.5 py-1.5 text-xs"
                           >
                             {editingTonIdx === idx ? (
                               <>
@@ -2334,12 +2534,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       void handleSaveEditedTonnagePreset(idx);
                                     }
                                   }}
-                                  className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
+                                  className="flex-1 min-w-0 h-7 px-2 text-xs border border-[#fdba74] bg-[#111113] text-[#f2efeb] focus:outline-none"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => void handleSaveEditedTonnagePreset(idx)}
-                                  className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                                  className="px-2 h-7 text-[11px] font-bold bg-[#fdba74] text-[#111113] shrink-0"
                                 >
                                   저장
                                 </button>
@@ -2349,14 +2549,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                     setEditingTonIdx(null);
                                     setEditingTonValue('');
                                   }}
-                                  className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
+                                  className="px-2 h-7 text-[11px] border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb]/70 shrink-0"
                                 >
                                   취소
                                 </button>
                               </>
                             ) : (
                               <>
-                                <span className="truncate text-slate-800 font-medium">{ton}</span>
+                                <span className="truncate text-[#f2efeb] font-medium">{ton}</span>
                                 <div className="flex items-center gap-1 shrink-0">
                                   <button
                                     type="button"
@@ -2365,7 +2565,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       setEditingTonValue(ton);
                                     }}
                                     title="수정"
-                                    className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
+                                    className="p-1 text-[#f2efeb]/60 hover:text-[#f2efeb] hover:bg-[#f2efeb]/10"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
@@ -2373,7 +2573,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                     type="button"
                                     onClick={() => void handleDeleteTonnagePreset(idx)}
                                     title="삭제"
-                                    className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                                    className="p-1 text-[#f2efeb]/60 hover:text-[#fdba74] hover:bg-[#f2efeb]/10"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -2387,12 +2587,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                   )}
 
                   {showBodyTypeManager && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                    <div className="border border-[#f2efeb]/25 bg-[#111113] p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-blue-950">
+                        <span className="text-xs font-bold text-[#f2efeb]">
                           요청 차종 항목 관리 (추가 · 수정 · 삭제)
                         </span>
-                        <span className="text-[11px] text-slate-500">저장 시 전체 기기 공통 적용</span>
+                        <span className="text-[11px] text-[#f2efeb]/55">저장 시 전체 기기 공통 적용</span>
                       </div>
                       <div className="flex gap-2">
                         <input
@@ -2406,12 +2606,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             }
                           }}
                           placeholder="새 차종 입력 (예: 탑차, 리프트, 무진동)"
-                          className="flex-1 h-8 px-2.5 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
+                          className="flex-1 h-8 px-2.5 text-xs border border-[#f2efeb]/20 bg-[#1c1c1f] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
                         />
                         <button
                           type="button"
                           onClick={() => void handleAddBodyTypePreset()}
-                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-semibold rounded bg-blue-900 text-white hover:bg-blue-800 shrink-0"
+                          className="inline-flex items-center gap-1 px-3 h-8 text-xs font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] transition-colors shrink-0"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           추가
@@ -2421,7 +2621,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                         {effectiveBodyTypes.map((bt, idx) => (
                           <div
                             key={`${bt}-${idx}`}
-                            className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                            className="flex items-center justify-between gap-1.5 bg-[#1c1c1f] border border-[#f2efeb]/15 px-2.5 py-1.5 text-xs"
                           >
                             {editingBodyIdx === idx ? (
                               <>
@@ -2435,12 +2635,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       void handleSaveEditedBodyTypePreset(idx);
                                     }
                                   }}
-                                  className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-blue-400 focus:outline-none"
+                                  className="flex-1 min-w-0 h-7 px-2 text-xs border border-[#fdba74] bg-[#111113] text-[#f2efeb] focus:outline-none"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => void handleSaveEditedBodyTypePreset(idx)}
-                                  className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                                  className="px-2 h-7 text-[11px] font-bold bg-[#fdba74] text-[#111113] shrink-0"
                                 >
                                   저장
                                 </button>
@@ -2450,14 +2650,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                     setEditingBodyIdx(null);
                                     setEditingBodyValue('');
                                   }}
-                                  className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
+                                  className="px-2 h-7 text-[11px] border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb]/70 shrink-0"
                                 >
                                   취소
                                 </button>
                               </>
                             ) : (
                               <>
-                                <span className="truncate text-slate-800 font-medium">{bt}</span>
+                                <span className="truncate text-[#f2efeb] font-medium">{bt}</span>
                                 <div className="flex items-center gap-1 shrink-0">
                                   <button
                                     type="button"
@@ -2466,7 +2666,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                       setEditingBodyValue(bt);
                                     }}
                                     title="수정"
-                                    className="p-1 text-slate-500 hover:text-blue-800 rounded hover:bg-slate-100"
+                                    className="p-1 text-[#f2efeb]/60 hover:text-[#f2efeb] hover:bg-[#f2efeb]/10"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
@@ -2474,7 +2674,7 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                                     type="button"
                                     onClick={() => void handleDeleteBodyTypePreset(idx)}
                                     title="삭제"
-                                    className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                                    className="p-1 text-[#f2efeb]/60 hover:text-[#fdba74] hover:bg-[#f2efeb]/10"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -2488,8 +2688,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                   )}
                 </div>
 
+              </div>
+
+              {/* Right Column: Urgent Dispatch + 2D Visualizer with PLT/Loading Inputs + Live Verification */}
+              <div className="lg:col-span-5 space-y-3">
                 {/* Section 6: Notes & Urgent Exception */}
-                <div className="space-y-2">
+                <div className="space-y-2 border border-[#f2efeb]/20 bg-[#1c1c1f] p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     {isEditingNotesLabel ? (
                       <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
@@ -2504,12 +2708,12 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             }
                           }}
                           placeholder="비고 제목 입력"
-                          className="h-7 px-2 text-xs rounded border border-blue-400 bg-white focus:outline-none flex-1 max-w-xs"
+                          className="h-7 px-2 text-xs border border-[#fdba74] bg-[#111113] text-[#f2efeb] focus:outline-none flex-1 max-w-xs"
                         />
                         <button
                           type="button"
                           onClick={() => void handleSaveNotesLabel()}
-                          className="px-2 h-7 text-[11px] font-semibold rounded bg-blue-900 text-white shrink-0"
+                          className="px-2 h-7 text-[11px] font-bold bg-[#fdba74] text-[#111113] shrink-0"
                         >
                           저장
                         </button>
@@ -2519,14 +2723,14 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             setIsEditingNotesLabel(false);
                             setNotesLabelDraft(effectiveNotesLabel);
                           }}
-                          className="px-2 h-7 text-[11px] rounded bg-slate-100 text-slate-600 shrink-0"
+                          className="px-2 h-7 text-[11px] border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb]/70 shrink-0"
                         >
                           취소
                         </button>
                       </div>
                     ) : (
                       <div className="flex items-center gap-1.5">
-                        <label className="block text-xs font-medium text-slate-700">
+                        <label className="block text-xs font-bold text-[#f2efeb]">
                           {effectiveNotesLabel}
                         </label>
                         <button
@@ -2535,21 +2739,21 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                             setNotesLabelDraft(effectiveNotesLabel);
                             setIsEditingNotesLabel(true);
                           }}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-800 hover:text-blue-950"
+                          className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#f2efeb]/80 hover:text-[#fdba74]"
                         >
                           <Pencil className="w-3 h-3" />
                           제목수정
                         </button>
                       </div>
                     )}
-                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                    <label className="inline-flex items-center gap-2 text-sm font-extrabold text-[#f2efeb] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={isUrgentException}
                         onChange={(e) => setIsUrgentException(e.target.checked)}
-                        className="rounded border-slate-300 text-red-600 focus:ring-red-600"
+                        className="w-4 h-4 border-[#f2efeb]/30 accent-[#fdba74]"
                       />
-                      4단계 긴급 예외 배차 (16:30 이후/당일)
+                      긴급 배차시 체크
                     </label>
                   </div>
 
@@ -2559,74 +2763,9 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                       value={urgentApprover}
                       onChange={(e) => setUrgentApprover(e.target.value)}
                       placeholder="승인자 (파트장/팀장 성명) 및 라인 정지 등 긴급 사유 필수 기재"
-                      className="w-full h-9 px-2.5 text-xs rounded-md border border-red-300 bg-red-50/40 focus:outline-none focus:border-red-600"
+                      className="w-full h-8 px-2.5 text-xs border border-[#fdba74] bg-[#fdba74]/10 text-[#f2efeb] placeholder:text-[#f2efeb]/50 focus:bg-[#111113] focus:outline-none focus:border-[#fdba74]"
                     />
                   )}
-
-                  <input
-                    type="text"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="예: 실적재량 검증 후 5톤→3.5톤 하향 조정 / 우천 대비 윙 요청"
-                    className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-800"
-                  />
-                </div>
-              </div>
-
-              {/* Right Column: PLT/Loading Inputs + Live Verification & 2D Visualizer */}
-              <div className="lg:col-span-5 space-y-4">
-                <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        1100×1100 PLT 수량 (매)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={20}
-                        value={pltCount}
-                        onChange={(e) => setPltCount(Number(e.target.value))}
-                        className="w-full h-9 px-2.5 text-xs font-mono-tabular text-right rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">상·하차 방식</label>
-                      <select
-                        value={isCustomLoadingMethod ? '__CUSTOM__' : loadingMethod}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val === '__CUSTOM__') {
-                            setIsCustomLoadingMethod(true);
-                            if (LOADING_METHOD_PRESETS.includes(loadingMethod as LoadingMethod)) {
-                              setLoadingMethod('');
-                            }
-                          } else {
-                            setIsCustomLoadingMethod(false);
-                            setLoadingMethod(val);
-                          }
-                        }}
-                        className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                      >
-                        <option value="지게차">지게차</option>
-                        <option value="호이스트">호이스트 (카고 필수)</option>
-                        <option value="크레인">크레인 (카고 필수)</option>
-                        <option value="수작업">수작업</option>
-                        <option value="__CUSTOM__">직접입력</option>
-                      </select>
-                      {isCustomLoadingMethod && (
-                        <input
-                          type="text"
-                          required
-                          value={loadingMethod}
-                          onChange={(e) => setLoadingMethod(e.target.value)}
-                          placeholder="예: 리프트, 도크, 핸드자키"
-                          className="mt-1.5 w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-blue-800"
-                        />
-                      )}
-                    </div>
-                  </div>
-
                 </div>
 
                 <CargoBedVisualizer
@@ -2638,6 +2777,62 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                   jigQty={hasJig ? jigQty : 0}
                   totalWeightKg={totalWeightKg}
                   hideStatusSummary
+                  hideDimensionsSummary
+                  compact
+                  topSlot={
+                    <div className="border border-[#f2efeb]/15 bg-[#111113] p-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-xs font-bold text-[#f2efeb] mb-1">
+                            1100×1100 PLT 수량 (매)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={20}
+                            value={pltCount}
+                            onChange={(e) => setPltCount(Number(e.target.value))}
+                            className="w-full h-8 px-2.5 text-xs font-mono-tabular text-right border border-[#f2efeb]/20 bg-[#1c1c1f] text-[#f2efeb] focus:outline-none focus:border-[#fdba74]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-[#f2efeb] mb-1">상·하차 방식</label>
+                          <select
+                            value={isCustomLoadingMethod ? '__CUSTOM__' : loadingMethod}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__CUSTOM__') {
+                                setIsCustomLoadingMethod(true);
+                                if (LOADING_METHOD_PRESETS.includes(loadingMethod as LoadingMethod)) {
+                                  setLoadingMethod('');
+                                }
+                              } else {
+                                setIsCustomLoadingMethod(false);
+                                setLoadingMethod(val);
+                              }
+                            }}
+                            className="w-full h-8 px-2.5 text-xs border border-[#f2efeb]/20 bg-[#1c1c1f] text-[#f2efeb] focus:outline-none focus:border-[#fdba74]"
+                          >
+                            <option value="지게차">지게차</option>
+                            <option value="호이스트">호이스트 (카고 필수)</option>
+                            <option value="크레인">크레인 (카고 필수)</option>
+                            <option value="수작업">수작업</option>
+                            <option value="__CUSTOM__">직접입력</option>
+                          </select>
+                          {isCustomLoadingMethod && (
+                            <input
+                              type="text"
+                              required
+                              value={loadingMethod}
+                              onChange={(e) => setLoadingMethod(e.target.value)}
+                              placeholder="예: 리프트, 도크, 핸드자키"
+                              className="mt-1.5 w-full h-8 px-2.5 text-xs border border-[#f2efeb]/20 bg-[#1c1c1f] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:outline-none focus:border-[#fdba74]"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  }
                 />
 
                 {issues.length > 0 && (
@@ -2645,10 +2840,10 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
                     {issues.map((issue, idx) => (
                       <div
                         key={idx}
-                        className={`flex items-start gap-2 text-xs p-3 rounded-lg border ${
+                        className={`flex items-start gap-2 text-xs p-3 border ${
                           issue.level === 'error'
-                            ? 'bg-red-50 border-red-200 text-red-800'
-                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                            ? 'bg-[#fdba74]/15 border-[#fdba74] text-[#fed7aa] font-medium'
+                            : 'bg-amber-500/10 border-amber-400/50 text-amber-300'
                         }`}
                       >
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -2660,6 +2855,99 @@ export const DispatchRequestModal: React.FC<DispatchRequestModalProps> = ({
               </div>
             </div>
           </form>
+        )}
+
+        {showSaveConfirm && (
+          <div
+            className="absolute inset-0 z-20 flex items-center justify-center bg-[#09090b]/80 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dispatch-save-confirm-title"
+          >
+            <div className="w-full max-w-lg bg-[#1c1c1f] border border-[#f2efeb]/25 shadow-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#f2efeb]/15 bg-[#111113] text-[#f2efeb] flex items-center gap-2.5">
+                <CheckCircle2 className="w-5 h-5 text-[#fdba74] shrink-0" />
+                <div>
+                  <h3 id="dispatch-save-confirm-title" className="text-sm font-extrabold tracking-tight">
+                    {editingEntry ? '수정된 배차 내용을 저장하시겠습니까?' : '신규 배차 요청 내용을 한 번 더 확인해 주세요'}
+                  </h3>
+                  <p className="text-[11px] text-[#f2efeb]/60 mt-0.5">
+                    아래 입력 내용을 확인한 후 [최종 확인 · 저장]을 누르면 즉시 저장됩니다.
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-2.5 text-xs">
+                <div className="grid grid-cols-2 gap-2.5 bg-[#111113] border border-[#f2efeb]/15 p-3">
+                  <div>
+                    <span className="text-[11px] text-[#f2efeb]/55 block">상차일 · 시간</span>
+                    <span className="font-bold font-mono-tabular text-[#f2efeb]">
+                      {loadingDate} ({loadingTime || '미지정'})
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-[#f2efeb]/55 block">하차시간</span>
+                    <span className="font-bold font-mono-tabular text-[#f2efeb]">{unloadingTime || '선택없음'}</span>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-[#f2efeb]/55 block">요청자</span>
+                    <span className="font-bold text-[#f2efeb]">{requester}</span>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-[#f2efeb]/55 block">요청 차량 · 대수</span>
+                    <span className="font-extrabold text-[#fed7aa]">
+                      {requestedTonnage} / {requestedBodyType} / {Math.max(1, Number(vehicleCount) || 1)}대
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-[#111113] border border-[#f2efeb]/15 p-3 space-y-1.5">
+                  <div>
+                    <span className="text-[11px] text-[#f2efeb]/55 block">{effectiveItemNameLabel}</span>
+                    <span className="font-extrabold text-[#f2efeb]">{itemName}</span>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-[#f2efeb]/55 block">운송 노선</span>
+                    <span className="font-semibold text-[#f2efeb]">
+                      {origin}
+                      {waypoints && waypoints !== '-' ? ` → (경유: ${waypoints})` : ''}
+                      {` → ${destination}`}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono-tabular text-[#f2efeb]/65 pt-1.5 border-t border-[#f2efeb]/15">
+                    <span>PLT: {pltCount}매</span>
+                    <span>지그: {jigSpecString}{hasJig ? ` (${jigQty}대)` : ''}</span>
+                    <span>상·하차: {loadingMethod}</span>
+                  </div>
+                  {finalNotesPreview && (
+                    <div className="text-[11px] text-[#f2efeb] pt-1.5 border-t border-[#f2efeb]/15">
+                      <span className="font-bold">비고:</span> {finalNotesPreview}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-[#f2efeb]/15 bg-[#111113] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSaveConfirm(false)}
+                  disabled={isSaving}
+                  className="px-4 py-2 text-xs font-bold border border-[#f2efeb]/25 bg-[#1c1c1f] text-[#f2efeb] hover:bg-[#f2efeb] hover:text-[#111113] transition-colors"
+                >
+                  돌아가서 수정
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmSave()}
+                  disabled={isSaving}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] disabled:opacity-60 transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {isSaving ? '저장 중...' : '최종 확인 · 저장'}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

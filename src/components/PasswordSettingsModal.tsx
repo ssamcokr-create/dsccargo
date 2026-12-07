@@ -94,18 +94,18 @@ export const PasswordSettingsModal: React.FC<PasswordSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-        <div className="px-5 py-4 bg-[#1e3a8a] text-white flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-[#09090b]/80 flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-[#1c1c1f] border border-[#f2efeb]/25 shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 bg-[#111113] border-b border-[#f2efeb]/15 text-[#f2efeb] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4" />
-            <h2 className="text-sm font-bold">사용자 접속 비밀번호 설정</h2>
+            <KeyRound className="w-4 h-4 text-[#fdba74]" />
+            <h2 className="text-sm font-extrabold tracking-tight">사용자 접속 비밀번호 설정</h2>
           </div>
           <button
             type="button"
             onClick={handleClose}
             aria-label="닫기"
-            className="p-1 text-blue-100 hover:text-white rounded"
+            className="p-1 text-[#f2efeb]/60 hover:text-[#f2efeb]"
           >
             <X className="w-4 h-4" />
           </button>
@@ -113,21 +113,21 @@ export const PasswordSettingsModal: React.FC<PasswordSettingsModalProps> = ({
 
         <div className="p-5 space-y-4">
           {envManaged ? (
-            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 text-xs text-amber-900 leading-relaxed">
-              현재 서버 환경변수(<span className="font-mono font-semibold">APP_ACCESS_PASSWORD</span>)가
+            <div className="bg-[#111113] border border-[#f2efeb]/15 p-3.5 text-xs text-[#f2efeb] leading-relaxed">
+              현재 서버 환경변수(<span className="font-mono-tabular font-bold">APP_ACCESS_PASSWORD</span>)가
               설정되어 있어 앱 내부에서 비밀번호를 변경할 수 없습니다. 변경이 필요하면 AI Studio Secrets에서
               값을 수정하거나 제거해 주세요.
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-3.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-slate-600">
+                <span className="text-xs text-[#f2efeb]/65">
                   링크 접속 시 사용하는 공통 비밀번호를 변경합니다.
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowPasswords((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                  className="inline-flex items-center gap-1 text-[11px] font-mono-tabular font-bold text-[#f2efeb]/65 hover:text-[#f2efeb]"
                 >
                   {showPasswords ? (
                     <>
@@ -146,7 +146,7 @@ export const PasswordSettingsModal: React.FC<PasswordSettingsModalProps> = ({
               <div>
                 <label
                   htmlFor="cur-pwd"
-                  className="block text-xs font-semibold text-slate-700 mb-1"
+                  className="block text-xs font-bold text-[#f2efeb] mb-1"
                 >
                   현재 비밀번호
                 </label>
@@ -157,14 +157,14 @@ export const PasswordSettingsModal: React.FC<PasswordSettingsModalProps> = ({
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   autoComplete="current-password"
                   placeholder="현재 사용 중인 비밀번호"
-                  className="w-full h-9 px-3 text-xs rounded-md border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+                  className="w-full h-9 px-3 text-xs border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="new-pwd"
-                  className="block text-xs font-semibold text-slate-700 mb-1"
+                  className="block text-xs font-bold text-[#f2efeb] mb-1"
                 >
                   새 비밀번호 (4자 이상)
                 </label>
@@ -175,14 +175,14 @@ export const PasswordSettingsModal: React.FC<PasswordSettingsModalProps> = ({
                   onChange={(e) => setNewPassword(e.target.value)}
                   autoComplete="new-password"
                   placeholder="새로 설정할 비밀번호"
-                  className="w-full h-9 px-3 text-xs rounded-md border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+                  className="w-full h-9 px-3 text-xs border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="conf-pwd"
-                  className="block text-xs font-semibold text-slate-700 mb-1"
+                  className="block text-xs font-bold text-[#f2efeb] mb-1"
                 >
                   새 비밀번호 확인
                 </label>
@@ -193,19 +193,19 @@ export const PasswordSettingsModal: React.FC<PasswordSettingsModalProps> = ({
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   autoComplete="new-password"
                   placeholder="새 비밀번호 다시 입력"
-                  className="w-full h-9 px-3 text-xs rounded-md border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+                  className="w-full h-9 px-3 text-xs border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
                 />
               </div>
 
               {errorMsg && (
-                <div className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                <div className="text-xs font-semibold text-[#fed7aa] bg-[#fdba74]/15 border border-[#fdba74] px-3 py-2">
                   {errorMsg}
                 </div>
               )}
 
               {successMsg && (
-                <div className="flex items-start gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2 text-xs font-medium text-[#f2efeb] bg-[#111113] border border-[#27c96d]/50 px-3 py-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#27c96d] shrink-0 mt-0.5" />
                   <span>{successMsg}</span>
                 </div>
               )}
@@ -214,14 +214,14 @@ export const PasswordSettingsModal: React.FC<PasswordSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleClose}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                  className="px-3.5 py-2 text-xs font-mono-tabular font-bold text-[#f2efeb] bg-[#111113] border border-[#f2efeb]/25 hover:bg-[#f2efeb] hover:text-[#111113] transition-colors"
                 >
                   닫기
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#1e3a8a] hover:bg-blue-900 disabled:opacity-60 rounded-md"
+                  className="px-4 py-2 text-xs font-mono-tabular font-bold text-[#111113] bg-[#fdba74] hover:bg-[#fed7aa] disabled:opacity-60 transition-colors"
                 >
                   {submitting ? '저장 중...' : '비밀번호 변경 저장'}
                 </button>
@@ -229,8 +229,8 @@ export const PasswordSettingsModal: React.FC<PasswordSettingsModalProps> = ({
             </form>
           )}
 
-          <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-500">
+          <div className="pt-3 border-t border-[#f2efeb]/15 flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[#f2efeb]/60">
               자리를 비울 때 화면을 잠글 수 있습니다.
             </span>
             <button
@@ -239,7 +239,7 @@ export const PasswordSettingsModal: React.FC<PasswordSettingsModalProps> = ({
                 handleClose();
                 onLogout();
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono-tabular font-bold text-[#f2efeb] bg-[#111113] border border-[#f2efeb]/25 hover:bg-[#f2efeb] hover:text-[#111113] transition-colors whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5" />
               지금 화면 잠금

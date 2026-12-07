@@ -4,9 +4,10 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DatabaseBackup, Download, KeyRound, Lock, Plus, RotateCcw } from 'lucide-react';
+import { CheckCircle2, DatabaseBackup, Download, KeyRound, Lock, Plus, RotateCcw, Save } from 'lucide-react';
 import { AccessGate, type SessionAuthMeta } from './components/AccessGate';
 import { BackupRestoreModal, type RestoreBackupPayload } from './components/BackupRestoreModal';
+import { DispatchDashboardView } from './components/DispatchDashboardView';
 import { DispatchLedgerTable } from './components/DispatchLedgerTable';
 import { DispatchRequestModal, type PresetPatchPayload } from './components/DispatchRequestModal';
 import { KakaoAndBatchView } from './components/KakaoAndBatchView';
@@ -28,14 +29,57 @@ import {
   calculateRecommendedTonnage,
   detectRouteOverlaps,
   exportDispatchesToCsv,
+  getDispatchMonthKey,
   renumberDispatchesByMonth,
   resolveTonnageClass,
 } from './utils/dispatchEngine';
 
-type ActiveView = 'ledger' | 'standards' | 'kakao_batch';
+type ActiveView = 'ledger' | 'dashboard' | 'standards' | 'kakao_batch';
 
 const DEFAULT_SESSION_PROMPT_MS = 15 * 60 * 1000;
 const DEFAULT_SESSION_GRACE_MS = 2 * 60 * 1000;
+const PERSISTED_BACKUP_KEY = 'dispatch_ledger_persisted_backup_v1';
+
+interface PersistedBackupSnapshot {
+  version: number;
+  savedAt: string;
+  dispatches: DispatchEntry[];
+  presets?: Record<string, unknown>;
+}
+
+function readPersistedBackup(): PersistedBackupSnapshot | null {
+  try {
+    const raw = window.localStorage.getItem(PERSISTED_BACKUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedBackupSnapshot>;
+    if (!parsed || !Array.isArray(parsed.dispatches)) return null;
+    return {
+      version: typeof parsed.version === 'number' ? parsed.version : 1,
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+      dispatches: parsed.dispatches as DispatchEntry[],
+      presets:
+        parsed.presets && typeof parsed.presets === 'object' && !Array.isArray(parsed.presets)
+          ? parsed.presets
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedBackup(dispatches: DispatchEntry[], presets?: Record<string, unknown>): void {
+  try {
+    const payload: PersistedBackupSnapshot = {
+      version: 1,
+      savedAt: new Date().toISOString(),
+      dispatches,
+      presets,
+    };
+    window.localStorage.setItem(PERSISTED_BACKUP_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
 
 interface SessionTimingState {
   cycleStartedAt: number;
@@ -91,9 +135,14 @@ export default function App() {
   const [notesLabel, setNotesLabel] = useState<string>(DEFAULT_NOTES_LABEL);
   const [itemNameLabel, setItemNameLabel] = useState<string>(DEFAULT_ITEM_NAME_LABEL);
   const [loadingEntries, setLoadingEntries] = useState<boolean>(false);
+  const [savingAll, setSavingAll] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string>('');
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string>('');
+  const autoRestoringRef = useRef<boolean>(false);
 
   const [activeView, setActiveView] = useState<ActiveView>('ledger');
+  const [selectedYear, setSelectedYear] = useState<string>('전체');
+  const [selectedMonth, setSelectedMonth] = useState<string>('전체');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
@@ -212,6 +261,37 @@ export default function App() {
     }
   }, []);
 
+  const buildPresetsSnapshot = useCallback((): Record<string, unknown> => {
+    return {
+      requesters: requesterPresets,
+      originManagers: originManagerPresets,
+      waypointManagers: waypointManagerPresets,
+      destinationManagers: destinationManagerPresets,
+      locations: locationPresets,
+      categories: categoryPresets,
+      tonnages: tonnagePresets,
+      bodyTypes: bodyTypePresets,
+      notesLabel,
+      itemNameLabel,
+    };
+  }, [
+    requesterPresets,
+    originManagerPresets,
+    waypointManagerPresets,
+    destinationManagerPresets,
+    locationPresets,
+    categoryPresets,
+    tonnagePresets,
+    bodyTypePresets,
+    notesLabel,
+    itemNameLabel,
+  ]);
+
+  const presetsSnapshotRef = useRef<Record<string, unknown>>(buildPresetsSnapshot());
+  useEffect(() => {
+    presetsSnapshotRef.current = buildPresetsSnapshot();
+  }, [buildPresetsSnapshot]);
+
   const loadDispatches = useCallback(async () => {
     if (!authToken) return;
     setLoadingEntries(true);
@@ -221,10 +301,45 @@ export default function App() {
         authorizedFetch('/api/dispatches'),
         authorizedFetch('/api/presets'),
       ]);
-      if (Array.isArray(dispatchData.entries)) {
-        setEntries(renumberDispatchesByMonth(dispatchData.entries));
+      const persisted = readPersistedBackup();
+      if (dispatchData.hasUserChanges === false && persisted && !autoRestoringRef.current) {
+        autoRestoringRef.current = true;
+        try {
+          const restored = await authorizedFetch('/api/backup/restore', {
+            method: 'POST',
+            body: JSON.stringify({
+              dispatches: persisted.dispatches,
+              presets: persisted.presets || (presetsData as Record<string, unknown>),
+              mode: 'replace',
+            }),
+          });
+          const restoredEntries = Array.isArray(restored.entries)
+            ? renumberDispatchesByMonth(restored.entries as DispatchEntry[])
+            : renumberDispatchesByMonth(persisted.dispatches);
+          const restoredPresets =
+            restored.presets && typeof restored.presets === 'object'
+              ? (restored.presets as Record<string, unknown>)
+              : persisted.presets || (presetsData as Record<string, unknown>);
+          setEntries(restoredEntries);
+          applyPresetsData(restoredPresets);
+          writePersistedBackup(restoredEntries, restoredPresets);
+          setSaveSuccessMsg(
+            `이전에 저장된 자료 ${restoredEntries.length}건이 자동으로 복원·유지되었습니다.`
+          );
+          return;
+        } finally {
+          autoRestoringRef.current = false;
+        }
       }
+
+      const nextEntries = Array.isArray(dispatchData.entries)
+        ? renumberDispatchesByMonth(dispatchData.entries)
+        : [];
+      setEntries(nextEntries);
       applyPresetsData(presetsData as Record<string, unknown>);
+      if (dispatchData.hasUserChanges) {
+        writePersistedBackup(nextEntries, presetsData as Record<string, unknown>);
+      }
     } catch (err) {
       if (err instanceof Error && err.message !== 'UNAUTHENTICATED') {
         setApiError(err.message);
@@ -243,6 +358,10 @@ export default function App() {
           body: JSON.stringify(patch),
         });
         applyPresetsData(result as Record<string, unknown>);
+        setEntries((curr) => {
+          writePersistedBackup(curr, result as Record<string, unknown>);
+          return curr;
+        });
       } catch (err) {
         if (err instanceof Error) setApiError(err.message);
       }
@@ -308,9 +427,22 @@ export default function App() {
           return;
         }
         if (msg.type === 'dispatches:sync' && Array.isArray(msg.entries)) {
-          setEntries(renumberDispatchesByMonth(msg.entries as DispatchEntry[]));
+          const persisted = readPersistedBackup();
+          if (msg.hasUserChanges === false && persisted) {
+            return;
+          }
+          const synced = renumberDispatchesByMonth(msg.entries as DispatchEntry[]);
+          setEntries(synced);
+          if (msg.hasUserChanges) {
+            writePersistedBackup(synced, presetsSnapshotRef.current);
+          }
         } else if (msg.type === 'presets:sync' && msg.presets && typeof msg.presets === 'object') {
-          applyPresetsData(msg.presets as Record<string, unknown>);
+          const nextPresets = msg.presets as Record<string, unknown>;
+          applyPresetsData(nextPresets);
+          const existingPersisted = readPersistedBackup();
+          if (existingPersisted) {
+            writePersistedBackup(existingPersisted.dispatches, nextPresets);
+          }
         } else if (msg.type === 'session:expired' || msg.type === 'auth:error') {
           cancelled = true;
           clearSessionState('접속 시간이 만료되었거나 다른 세션에서 잠금되었습니다. 다시 비밀번호를 입력해 주세요.');
@@ -489,13 +621,40 @@ export default function App() {
 
   const overlapMap = useMemo(() => detectRouteOverlaps(entries), [entries]);
 
+  const periodEntries = useMemo(() => {
+    if (selectedYear === '전체' && selectedMonth === '전체') return entries;
+    return entries.filter((entry) => {
+      const monthKey = getDispatchMonthKey(entry);
+      if (selectedYear === '미지정') {
+        return monthKey === '미지정';
+      }
+      if (selectedYear !== '전체' && !monthKey.startsWith(`${selectedYear}-`)) {
+        return false;
+      }
+      if (selectedMonth !== '전체') {
+        if (monthKey === '미지정') return false;
+        if (monthKey.slice(5, 7) !== selectedMonth) return false;
+      }
+      return true;
+    });
+  }, [entries, selectedYear, selectedMonth]);
+
+  const activePeriodLabel =
+    selectedYear === '전체' && selectedMonth === '전체'
+      ? '전체 누적'
+      : selectedYear === '미지정'
+        ? '날짜 미지정'
+        : `${selectedYear === '전체' ? '전체 년도' : `${selectedYear}년`} ${
+            selectedMonth === '전체' ? '전체 월' : `${Number(selectedMonth)}월`
+          }`;
+
   const summary = useMemo(() => {
     let downsizedCount = 0;
     let consolidatedCount = 0;
     let overlapWarningCount = 0;
     let pendingCount = 0;
 
-    for (const entry of entries) {
+    for (const entry of periodEntries) {
       const rec = calculateRecommendedTonnage(
         entry.pltCount,
         entry.jigSpec,
@@ -530,19 +689,20 @@ export default function App() {
     }
 
     return {
-      total: entries.length,
+      total: periodEntries.length,
       downsizedCount,
       consolidatedCount,
       overlapWarningCount,
       pendingCount,
     };
-  }, [entries, overlapMap]);
+  }, [periodEntries, overlapMap]);
 
   const handleSaveEntry = async (
     data: Omit<DispatchEntry, 'id' | 'no'>,
     existingId?: string
-  ): Promise<boolean> => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     setApiError('');
+    setSaveSuccessMsg('');
     try {
       const result = existingId
         ? await authorizedFetch(`/api/dispatches/${encodeURIComponent(existingId)}`, {
@@ -553,14 +713,24 @@ export default function App() {
             method: 'POST',
             body: JSON.stringify(data),
           });
-      if (Array.isArray(result.entries)) {
-        setEntries(renumberDispatchesByMonth(result.entries));
-      }
+      const nextEntries = Array.isArray(result.entries)
+        ? renumberDispatchesByMonth(result.entries)
+        : entries;
+      setEntries(nextEntries);
+      writePersistedBackup(nextEntries, buildPresetsSnapshot());
       setEditingEntry(null);
-      return true;
+      const timeLabel = new Date().toLocaleTimeString('ko-KR', { hour12: false });
+      setSaveSuccessMsg(
+        existingId
+          ? `배차 내역 수정사항이 정상적으로 저장되었습니다. (${timeLabel} · 총 ${nextEntries.length}건)`
+          : `신규 배차 요청이 정상적으로 저장되었습니다. (${timeLabel} · 총 ${nextEntries.length}건)`
+      );
+      return { ok: true };
     } catch (err) {
-      if (err instanceof Error) setApiError(err.message);
-      return false;
+      const message =
+        err instanceof Error ? err.message : '배차 내역 저장 중 오류가 발생했습니다.';
+      setApiError(message);
+      return { ok: false, error: message };
     }
   };
 
@@ -571,7 +741,9 @@ export default function App() {
         method: 'DELETE',
       });
       if (Array.isArray(result.entries)) {
-        setEntries(renumberDispatchesByMonth(result.entries));
+        const nextEntries = renumberDispatchesByMonth(result.entries);
+        setEntries(nextEntries);
+        writePersistedBackup(nextEntries, buildPresetsSnapshot());
       }
     } catch (err) {
       if (err instanceof Error) setApiError(err.message);
@@ -590,7 +762,9 @@ export default function App() {
         body: JSON.stringify({ confirmedTonnage: confirmed, noteAppend }),
       });
       if (Array.isArray(result.entries)) {
-        setEntries(renumberDispatchesByMonth(result.entries));
+        const nextEntries = renumberDispatchesByMonth(result.entries);
+        setEntries(nextEntries);
+        writePersistedBackup(nextEntries, buildPresetsSnapshot());
       }
     } catch (err) {
       if (err instanceof Error) setApiError(err.message);
@@ -605,7 +779,9 @@ export default function App() {
         body: JSON.stringify({ dispatchStatus }),
       });
       if (Array.isArray(result.entries)) {
-        setEntries(renumberDispatchesByMonth(result.entries));
+        const nextEntries = renumberDispatchesByMonth(result.entries);
+        setEntries(nextEntries);
+        writePersistedBackup(nextEntries, buildPresetsSnapshot());
       }
     } catch (err) {
       if (err instanceof Error) setApiError(err.message);
@@ -627,7 +803,9 @@ export default function App() {
         }
       );
       if (Array.isArray(result.entries)) {
-        setEntries(renumberDispatchesByMonth(result.entries));
+        const nextEntries = renumberDispatchesByMonth(result.entries);
+        setEntries(nextEntries);
+        writePersistedBackup(nextEntries, buildPresetsSnapshot());
       }
     } catch (err) {
       if (err instanceof Error) setApiError(err.message);
@@ -636,12 +814,15 @@ export default function App() {
 
   const handleResetSamples = async () => {
     setApiError('');
+    setSaveSuccessMsg('');
     try {
       const result = await authorizedFetch('/api/dispatches/reset', {
         method: 'POST',
       });
       if (Array.isArray(result.entries)) {
-        setEntries(renumberDispatchesByMonth(result.entries));
+        const nextEntries = renumberDispatchesByMonth(result.entries);
+        setEntries(nextEntries);
+        writePersistedBackup(nextEntries, buildPresetsSnapshot());
       }
       setConfirmReset(false);
     } catch (err) {
@@ -651,7 +832,18 @@ export default function App() {
 
   const handleExportJsonBackup = async () => {
     const backup = await authorizedFetch('/api/backup');
-    const jsonText = JSON.stringify(backup, null, 2);
+    const mergedPresets = {
+      ...buildPresetsSnapshot(),
+      ...(backup.presets && typeof backup.presets === 'object' ? backup.presets : {}),
+    };
+    const normalizedBackup = {
+      ...backup,
+      presets: mergedPresets,
+    };
+    if (Array.isArray(backup.dispatches)) {
+      writePersistedBackup(backup.dispatches as DispatchEntry[], mergedPresets);
+    }
+    const jsonText = JSON.stringify(normalizedBackup, null, 2);
     const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const now = new Date();
@@ -669,17 +861,69 @@ export default function App() {
   const handleRestoreJsonBackup = async (
     payload: RestoreBackupPayload
   ): Promise<{ count: number }> => {
+    setApiError('');
+    setSaveSuccessMsg('');
     const result = await authorizedFetch('/api/backup/restore', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    if (Array.isArray(result.entries)) {
-      setEntries(renumberDispatchesByMonth(result.entries));
-    }
+    const nextEntries = Array.isArray(result.entries)
+      ? renumberDispatchesByMonth(result.entries)
+      : entries;
+    setEntries(nextEntries);
+    const nextPresets =
+      result.presets && typeof result.presets === 'object'
+        ? (result.presets as Record<string, unknown>)
+        : buildPresetsSnapshot();
     if (result.presets && typeof result.presets === 'object') {
-      applyPresetsData(result.presets as Record<string, unknown>);
+      applyPresetsData(nextPresets);
     }
-    return { count: typeof result.count === 'number' ? result.count : payload.dispatches.length };
+    writePersistedBackup(nextEntries, nextPresets);
+    const count = typeof result.count === 'number' ? result.count : payload.dispatches.length;
+    const timeLabel = new Date().toLocaleTimeString('ko-KR', { hour12: false });
+    setSaveSuccessMsg(
+      `업로드된 백업 자료 ${count}건이 저장 및 반영되었습니다. (${timeLabel})`
+    );
+    return { count };
+  };
+
+  const handleSaveAllData = async (): Promise<{ count: number; savedAt: string }> => {
+    setApiError('');
+    setSaveSuccessMsg('');
+    setSavingAll(true);
+    try {
+      const presetsSnapshot = buildPresetsSnapshot();
+      const result = await authorizedFetch('/api/backup/restore', {
+        method: 'POST',
+        body: JSON.stringify({
+          dispatches: entries,
+          presets: presetsSnapshot,
+          mode: 'replace',
+        }),
+      });
+      const nextEntries = Array.isArray(result.entries)
+        ? renumberDispatchesByMonth(result.entries)
+        : entries;
+      const nextPresets =
+        result.presets && typeof result.presets === 'object'
+          ? (result.presets as Record<string, unknown>)
+          : presetsSnapshot;
+      setEntries(nextEntries);
+      applyPresetsData(nextPresets);
+      writePersistedBackup(nextEntries, nextPresets);
+      const savedAt = new Date().toISOString();
+      const timeLabel = new Date(savedAt).toLocaleTimeString('ko-KR', { hour12: false });
+      setSaveSuccessMsg(
+        `현재 배차 자료 ${nextEntries.length}건 및 설정이 저장되었습니다. (${timeLabel})`
+      );
+      return { count: nextEntries.length, savedAt };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '자료 저장 중 오류가 발생했습니다.';
+      setApiError(message);
+      throw err;
+    } finally {
+      setSavingAll(false);
+    }
   };
 
   const handleOpenNewModal = () => {
@@ -699,7 +943,7 @@ export default function App() {
 
   if (checkingAuth) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-xs text-slate-500">
+      <div className="min-h-screen bg-[#111113] flex items-center justify-center text-xs font-mono-tabular text-[#f2efeb]/60">
         접속 보안 상태를 확인하고 있습니다...
       </div>
     );
@@ -715,295 +959,382 @@ export default function App() {
     );
   }
 
-  return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* 3-Zone Top Navigation Bar */}
-      <header className="bg-white border-b border-slate-200 md:sticky md:top-0 z-30">
-        <div className="max-w-[1600px] mx-auto px-4 sm:px-6">
-          <div className="flex items-center justify-between gap-4 md:gap-8 h-14 md:h-16">
-            <a
-              href="#top"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveView('ledger');
-              }}
-              className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+  const renderUtilityActions = (compact = false) => (
+    <div className={compact ? 'flex flex-wrap items-center gap-2' : 'grid grid-cols-2 gap-2'}>
+      <button
+        type="button"
+        onClick={() => void handleSaveAllData()}
+        disabled={savingAll}
+        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-mono-tabular font-bold border border-[#f2efeb] bg-[#f2efeb] text-[#111113] hover:bg-[#fdba74] hover:border-[#fdba74] hover:text-[#111113] disabled:opacity-60 transition-colors whitespace-nowrap"
+      >
+        <Save className="w-3.5 h-3.5 shrink-0" />
+        {savingAll ? '저장 중...' : '자료 저장'}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setIsBackupModalOpen(true)}
+        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-mono-tabular font-bold border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] hover:border-[#fdba74] hover:text-[#fdba74] transition-colors whitespace-nowrap"
+      >
+        <DatabaseBackup className="w-3.5 h-3.5 shrink-0" />
+        백업·복원
+      </button>
+
+      <button
+        type="button"
+        onClick={() => exportDispatchesToCsv(periodEntries, overlapMap)}
+        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-mono-tabular font-bold border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] hover:border-[#fdba74] hover:text-[#fdba74] transition-colors whitespace-nowrap"
+      >
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        {selectedYear !== '전체' || selectedMonth !== '전체' ? '조회기간 CSV' : '엑셀(CSV)'}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setIsPasswordModalOpen(true)}
+        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-mono-tabular font-bold border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] hover:border-[#fdba74] hover:text-[#fdba74] transition-colors whitespace-nowrap"
+      >
+        <KeyRound className="w-3.5 h-3.5 shrink-0" />
+        비밀번호 설정
+      </button>
+
+      <button
+        type="button"
+        onClick={handleLogout}
+        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-mono-tabular font-bold border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] hover:border-[#fdba74] hover:text-[#fdba74] transition-colors whitespace-nowrap"
+      >
+        <Lock className="w-3.5 h-3.5 shrink-0" />
+        잠금
+      </button>
+
+      {confirmReset ? (
+        <div className="inline-flex items-center justify-between gap-1 border border-[#fdba74] bg-[#fdba74]/15 px-2 py-1 text-[11px] font-mono-tabular">
+          <span className="text-[#fdba74] font-bold truncate">초기화?</span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleResetSamples}
+              className="px-1.5 py-0.5 bg-[#fdba74] text-[#111113] font-bold hover:bg-[#fed7aa]"
             >
-              선행기술팀 용차 배차 관리대장
-            </a>
-
-            <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-              <button
-                type="button"
-                onClick={() => setActiveView('ledger')}
-                className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                  activeView === 'ledger'
-                    ? 'border-blue-900 text-blue-950 font-semibold'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                배차 관리대장
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView('standards')}
-                className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                  activeView === 'standards'
-                    ? 'border-blue-900 text-blue-950 font-semibold'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                표준 적재 기준·SOP
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView('kakao_batch')}
-                className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                  activeView === 'kakao_batch'
-                    ? 'border-blue-900 text-blue-950 font-semibold'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                단톡방 양식·일괄발주
-              </button>
-            </nav>
-
-            <div className="shrink-0">
-              <button
-                type="button"
-                onClick={handleOpenNewModal}
-                className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#1e3a8a] rounded-lg hover:bg-blue-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                <span className="hidden sm:inline">신규 배차 요청</span>
-                <span className="sm:hidden">배차 요청</span>
-              </button>
-            </div>
+              확인
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmReset(false)}
+              className="px-1.5 py-0.5 bg-[#111113] border border-[#f2efeb]/25 text-[#f2efeb] hover:bg-[#1c1c1f]"
+            >
+              취소
+            </button>
           </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setConfirmReset(true)}
+          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-mono-tabular font-bold border border-[#f2efeb]/15 bg-[#111113] text-[#f2efeb]/65 hover:border-[#f2efeb]/50 hover:text-[#f2efeb] transition-colors whitespace-nowrap"
+        >
+          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+          예시 복원
+        </button>
+      )}
+    </div>
+  );
 
-          {/* Mobile Secondary Navigation Row (< md) */}
-          <nav className="md:hidden grid grid-cols-3 border-t border-slate-100 -mx-4 px-2 text-xs font-medium">
+  return (
+    <div className="min-h-screen flex flex-col bg-[#111113] text-[#f2efeb]">
+      {/* Variation 2: High-Contrast Dark Header */}
+      <header className="bg-gradient-to-r from-[#111113] to-[#1a1512] border-b border-[#f2efeb]/80">
+        <div className="max-w-[1600px] mx-auto px-4 sm:px-8 py-5 sm:py-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveView('ledger');
+            }}
+            className="group block min-w-0"
+          >
+            <span className="block font-mono-tabular text-[11px] font-bold tracking-[0.14em] text-[#fdba74] leading-none">
+              선행기술팀 · Logistics &amp; Dispatch
+            </span>
+            <h1 className="mt-2 font-display text-2xl sm:text-3xl font-extrabold tracking-[-0.04em] text-[#f2efeb] leading-none">
+              선행기술팀 용차 배차 관리대장
+            </h1>
+          </a>
+
+          <div className="flex items-center justify-between sm:justify-end gap-5 shrink-0">
+            <div className="text-left sm:text-right">
+              <div className="font-mono-tabular text-[10px] tracking-[0.14em] text-[#f2efeb]/55">
+                전체 등록 / 조회 건수
+              </div>
+              <div className="text-xl sm:text-2xl font-display font-extrabold text-[#f2efeb] tabular-nums leading-tight">
+                {String(entries.length).padStart(2, '0')}건
+                {(selectedYear !== '전체' || selectedMonth !== '전체') && (
+                  <span className="ml-2 text-sm font-mono-tabular font-bold text-[#fdba74]">
+                    ({activePeriodLabel}: {summary.total}건)
+                  </span>
+                )}
+              </div>
+            </div>
             <button
               type="button"
-              onClick={() => setActiveView('ledger')}
-              className={`py-2.5 text-center border-b-2 transition-colors whitespace-nowrap ${
-                activeView === 'ledger'
-                  ? 'border-blue-900 text-blue-950 font-semibold'
-                  : 'border-transparent text-slate-600'
-              }`}
+              onClick={handleOpenNewModal}
+              className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 text-xs font-mono-tabular font-bold tracking-[0.06em] bg-[#fdba74] text-[#111113] hover:bg-[#f2efeb] hover:text-[#111113] transition-colors whitespace-nowrap shrink-0"
             >
-              배차 관리대장
+              <Plus className="w-4 h-4" />
+              신규 배차 요청
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('standards')}
-              className={`py-2.5 text-center border-b-2 transition-colors whitespace-nowrap ${
-                activeView === 'standards'
-                  ? 'border-blue-900 text-blue-950 font-semibold'
-                  : 'border-transparent text-slate-600'
-              }`}
-            >
-              적재 기준·SOP
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('kakao_batch')}
-              className={`py-2.5 text-center border-b-2 transition-colors whitespace-nowrap ${
-                activeView === 'kakao_batch'
-                  ? 'border-blue-900 text-blue-950 font-semibold'
-                  : 'border-transparent text-slate-600'
-              }`}
-            >
-              양식·일괄발주
-            </button>
-          </nav>
+          </div>
         </div>
       </header>
 
+      {/* 4-Column Structural Navigation Grid */}
+      <nav className="bg-[#111113] border-b border-[#f2efeb]/15">
+        <div className="max-w-[1600px] mx-auto grid grid-cols-2 md:grid-cols-4 divide-x divide-[#f2efeb]/15">
+          <button
+            type="button"
+            onClick={() => setActiveView('ledger')}
+            className={`px-3 sm:px-6 py-3.5 text-left font-mono-tabular text-[11px] sm:text-xs tracking-[0.04em] transition-colors whitespace-nowrap truncate border-b-2 ${
+              activeView === 'ledger'
+                ? 'bg-[#1c1c1f] text-[#f2efeb] border-[#fdba74] font-bold'
+                : 'bg-[#111113] text-[#f2efeb]/60 border-transparent hover:text-[#f2efeb] hover:bg-[#1c1c1f]/50 font-medium'
+            }`}
+          >
+            <span className="text-[#fdba74] mr-1.5 hidden sm:inline">01.</span>
+            배차 관리대장
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('dashboard')}
+            className={`px-3 sm:px-6 py-3.5 text-left font-mono-tabular text-[11px] sm:text-xs tracking-[0.04em] transition-colors whitespace-nowrap truncate border-b-2 ${
+              activeView === 'dashboard'
+                ? 'bg-[#1c1c1f] text-[#f2efeb] border-[#fdba74] font-bold'
+                : 'bg-[#111113] text-[#f2efeb]/60 border-transparent hover:text-[#f2efeb] hover:bg-[#1c1c1f]/50 font-medium'
+            }`}
+          >
+            <span className="text-[#fdba74] mr-1.5 hidden sm:inline">02.</span>
+            년·월별 통계 대시보드
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('standards')}
+            className={`px-3 sm:px-6 py-3.5 text-left font-mono-tabular text-[11px] sm:text-xs tracking-[0.04em] transition-colors whitespace-nowrap truncate border-b-2 ${
+              activeView === 'standards'
+                ? 'bg-[#1c1c1f] text-[#f2efeb] border-[#fdba74] font-bold'
+                : 'bg-[#111113] text-[#f2efeb]/60 border-transparent hover:text-[#f2efeb] hover:bg-[#1c1c1f]/50 font-medium'
+            }`}
+          >
+            <span className="text-[#fdba74] mr-1.5 hidden sm:inline">03.</span>
+            표준 적재 기준·SOP
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('kakao_batch')}
+            className={`px-3 sm:px-6 py-3.5 text-left font-mono-tabular text-[11px] sm:text-xs tracking-[0.04em] transition-colors whitespace-nowrap truncate border-b-2 ${
+              activeView === 'kakao_batch'
+                ? 'bg-[#1c1c1f] text-[#f2efeb] border-[#fdba74] font-bold'
+                : 'bg-[#111113] text-[#f2efeb]/60 border-transparent hover:text-[#f2efeb] hover:bg-[#1c1c1f]/50 font-medium'
+            }`}
+          >
+            <span className="text-[#fdba74] mr-1.5 hidden sm:inline">04.</span>
+            단톡방 양식·일괄발주
+          </button>
+        </div>
+      </nav>
+
       {/* Main Content Container */}
-      <main id="top" className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-5">
-        {/* Operational Rules Strip & Utility Actions */}
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 bg-[#eef2ff] border border-blue-200/80 rounded-lg px-3.5 sm:px-4 py-3">
-          <p className="text-xs text-slate-700 font-medium leading-relaxed">
-            ※ 운영 기준: 익일 배차는 전일 <span className="font-bold text-slate-900">15:00</span>까지 [배차요청방] 취합 마감
-            <span className="mx-2 text-slate-400" aria-hidden="true">|</span>
-            1100×1100 PLT 및 지그 규격 필수 기재
-            <span className="mx-2 text-slate-400" aria-hidden="true">|</span>
-            동일 상·하차지 ±1일 중복 자동 감지 (4 PLT 이하 5톤 요청 금지)
-          </p>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsPasswordModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              비밀번호 설정
-            </button>
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              잠금
-            </button>
-
-            <button
-              type="button"
-              onClick={() => exportDispatchesToCsv(entries, overlapMap)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              엑셀(CSV) 내보내기
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsBackupModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-blue-300 bg-white text-blue-900 hover:bg-blue-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <DatabaseBackup className="w-3.5 h-3.5" />
-              백업·복원
-            </button>
-
-            {confirmReset ? (
-              <div className="inline-flex items-center gap-1.5 bg-white border border-red-200 rounded px-2.5 py-1 text-xs">
-                <span className="text-red-700 font-medium">초기화할까요?</span>
+      <main id="top" className="flex-1 max-w-[1600px] w-full mx-auto flex flex-col">
+        {/* Global Feedback Banners */}
+        {(saveSuccessMsg || apiError) && (
+          <div className="px-4 sm:px-8 pt-4 space-y-2">
+            {saveSuccessMsg && (
+              <div className="bg-[#1c1c1f] border border-[#f2efeb]/25 text-[#f2efeb] text-xs font-medium px-4 py-2.5 flex items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#27c96d] shrink-0" />
+                  {saveSuccessMsg}
+                </span>
                 <button
                   type="button"
-                  onClick={handleResetSamples}
-                  className="px-2 py-0.5 rounded bg-red-600 text-white font-semibold hover:bg-red-700"
+                  onClick={() => setSaveSuccessMsg('')}
+                  className="font-mono-tabular text-[11px] font-bold text-[#fdba74] hover:underline shrink-0"
                 >
-                  확인
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200"
-                >
-                  취소
+                  닫기
                 </button>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmReset(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                예시 대장 복원
-              </button>
+            )}
+
+            {apiError && (
+              <div className="bg-[#fdba74]/10 border border-[#fdba74] text-[#fed7aa] text-xs font-semibold px-4 py-2.5 flex items-center justify-between gap-3">
+                <span>{apiError}</span>
+                <button
+                  type="button"
+                  onClick={() => setApiError('')}
+                  className="font-mono-tabular text-[11px] font-bold underline shrink-0"
+                >
+                  닫기
+                </button>
+              </div>
             )}
           </div>
-        </div>
-
-        {apiError && (
-          <div className="bg-red-50 border border-red-200 text-red-800 text-xs font-medium rounded-lg px-4 py-2.5 flex items-center justify-between gap-3">
-            <span>{apiError}</span>
-            <button
-              type="button"
-              onClick={() => setApiError('')}
-              className="text-red-700 underline shrink-0"
-            >
-              닫기
-            </button>
-          </div>
         )}
 
-        {/* 4-Column Operational KPI Strip */}
-        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-3">
-          <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-            <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
-              총 배차 관리 건수
-            </span>
-            <div className="flex items-baseline gap-1.5 ml-auto">
-              <span className="text-base sm:text-lg font-bold text-slate-900 tabular-nums leading-tight">
-                {summary.total}건
-              </span>
-              <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
-                {loadingEntries
-                  ? 'SQLite 불러오는 중...'
-                  : summary.pendingCount > 0
-                    ? `검증대기 ${summary.pendingCount}건`
-                    : '전건 검증 반영'}
-              </span>
+        {activeView === 'ledger' ? (
+          <div className="flex-1 grid grid-cols-1 xl:grid-cols-[1fr_340px]">
+            {/* Left Main Ledger Area */}
+            <div className="min-w-0 xl:border-r xl:border-[#f2efeb]/15 px-4 sm:px-8 py-5 sm:py-6 space-y-5">
+              {/* Operational Rules Strip */}
+              <div className="border-b border-[#f2efeb]/15 pb-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#f2efeb]/65">
+                <p className="leading-relaxed">
+                  <span className="font-mono-tabular font-bold text-[#fdba74]">운영 기준</span>
+                  <span className="mx-2 text-[#f2efeb]/20" aria-hidden="true">/</span>
+                  익일 배차는 전일 <span className="font-bold text-[#f2efeb]">15:00</span>까지 취합 마감
+                  <span className="mx-2 text-[#f2efeb]/20" aria-hidden="true">·</span>
+                  1100×1100 PLT 및 지그 규격 필수 기재
+                  <span className="mx-2 text-[#f2efeb]/20" aria-hidden="true">·</span>
+                  ±1일 중복 자동 감지 (4 PLT 이하 5톤 요청 금지)
+                </p>
+              </div>
+
+              <DispatchLedgerTable
+                entries={entries}
+                overlapMap={overlapMap}
+                notesLabel={notesLabel}
+                itemNameLabel={itemNameLabel}
+                categoryOptions={categoryPresets}
+                selectedYear={selectedYear}
+                selectedMonth={selectedMonth}
+                onChangeYear={setSelectedYear}
+                onChangeMonth={setSelectedMonth}
+                onEdit={handleOpenEditModal}
+                onDelete={handleDeleteEntry}
+                onUpdateConfirmedTonnage={handleUpdateConfirmedTonnage}
+                onUpdateDispatchStatus={handleUpdateDispatchStatus}
+                onConsolidate={handleConsolidate}
+                onOpenKakaoCopy={handleOpenKakaoCopy}
+              />
             </div>
-          </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-            <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
-              적정 톤수 하향 절감
-            </span>
-            <div className="flex items-baseline gap-1.5 ml-auto">
-              <span className="text-base sm:text-lg font-bold text-blue-900 tabular-nums leading-tight">
-                {summary.downsizedCount}건
-              </span>
-              <span className="text-[11px] text-slate-500 whitespace-nowrap">표준 적재 검증</span>
+            {/* Right Dark Surface Summary Panel */}
+            <aside className="bg-[#1c1c1f] border-t xl:border-t-0 border-[#f2efeb]/15 p-5 sm:p-7 flex flex-col gap-6">
+              <div className="border-b border-[#f2efeb]/15 pb-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-mono-tabular text-[10px] tracking-[0.14em] text-[#f2efeb]/60">
+                    {activePeriodLabel} 배차 건수
+                  </div>
+                  {(selectedYear !== '전체' || selectedMonth !== '전체') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedYear('전체');
+                        setSelectedMonth('전체');
+                      }}
+                      className="font-mono-tabular text-[10px] font-bold text-[#fdba74] hover:underline whitespace-nowrap"
+                    >
+                      전체 보기
+                    </button>
+                  )}
+                </div>
+                <div className="mt-1.5 text-5xl font-display font-extrabold tracking-[-0.04em] text-[#f2efeb] tabular-nums leading-none">
+                  {String(summary.total).padStart(2, '0')}
+                  <span className="text-lg font-sans font-bold ml-1.5 text-[#f2efeb]/55">건</span>
+                </div>
+                <div className="mt-2 font-mono-tabular text-[11px] text-[#f2efeb]/55 tabular-nums">
+                  {loadingEntries
+                    ? '데이터 불러오는 중...'
+                    : summary.pendingCount > 0
+                      ? `검증대기 ${summary.pendingCount}건`
+                      : '전건 표준 검증 반영'}
+                </div>
+              </div>
+
+              <div className="border-b border-[#f2efeb]/15 pb-5">
+                <div className="font-mono-tabular text-[10px] tracking-[0.14em] text-[#f2efeb]/60">
+                  적정 톤수 절감
+                </div>
+                <div className="mt-1.5 text-5xl font-display font-extrabold tracking-[-0.04em] text-[#fdba74] tabular-nums leading-none">
+                  {String(summary.downsizedCount).padStart(2, '0')}
+                  <span className="text-lg font-sans font-bold ml-1.5 text-[#f2efeb]/55">건</span>
+                </div>
+                <div className="mt-2 font-mono-tabular text-[11px] text-[#f2efeb]/55">
+                  표준 적재 검증 기반 하향 확정
+                </div>
+              </div>
+
+              <div className="border-b border-[#f2efeb]/15 pb-5">
+                <div className="font-mono-tabular text-[10px] tracking-[0.14em] text-[#f2efeb]/60">
+                  ±1일 동일 노선 합차
+                </div>
+                <div className="mt-1.5 text-4xl font-display font-extrabold tracking-[-0.04em] text-[#f2efeb] tabular-nums leading-none">
+                  {String(summary.consolidatedCount).padStart(2, '0')}
+                  <span className="text-base font-sans font-bold ml-1.5 text-[#f2efeb]/55">건 합차</span>
+                </div>
+                <div
+                  className={`mt-2 font-mono-tabular text-[11px] font-bold tabular-nums ${
+                    summary.overlapWarningCount > 0 ? 'text-[#fdba74]' : 'text-[#f2efeb]/55'
+                  }`}
+                >
+                  {summary.overlapWarningCount > 0
+                    ? `합차 검토 대상 ${summary.overlapWarningCount}건 감지`
+                    : '중복·합차 경고 없음'}
+                </div>
+              </div>
+
+              <div>
+                <div className="font-mono-tabular text-[10px] tracking-[0.14em] text-[#f2efeb]/60 mb-2.5">
+                  관리 도구
+                </div>
+                {renderUtilityActions(false)}
+              </div>
+
+              <div className="bg-[#fdba74] text-[#111113] p-5 mt-auto">
+                <div className="font-mono-tabular text-[10px] tracking-[0.14em] text-[#111113]/75">
+                  일일 배차 진행 구간
+                </div>
+                <div className="mt-1.5 text-base font-extrabold tracking-tight text-[#111113]">
+                  {sopPhase.stage}
+                </div>
+                <p className="mt-1.5 text-xs text-[#111113]/85 leading-relaxed tabular-nums">
+                  {sopPhase.timeInfo}. 4 PLT 이하 5톤 요청은 적재 검증에서 자동 차단됩니다.
+                </p>
+              </div>
+            </aside>
+          </div>
+        ) : (
+          <div className="px-4 sm:px-8 py-5 sm:py-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f2efeb]/15 pb-4">
+              <div className="text-xs text-[#f2efeb]/70">
+                <span className="font-mono-tabular font-bold text-[#fdba74]">{sopPhase.stage}</span>
+                <span className="mx-2 text-[#f2efeb]/25" aria-hidden="true">·</span>
+                <span className="tabular-nums">{sopPhase.timeInfo}</span>
+              </div>
+              {renderUtilityActions(true)}
             </div>
+
+            {activeView === 'dashboard' && (
+              <DispatchDashboardView
+                entries={entries}
+                overlapMap={overlapMap}
+                selectedYear={selectedYear}
+                selectedMonth={selectedMonth}
+                onChangeYear={setSelectedYear}
+                onChangeMonth={setSelectedMonth}
+                onJumpToLedger={(year, month) => {
+                  if (year !== undefined) setSelectedYear(year);
+                  if (month !== undefined) setSelectedMonth(month);
+                  setActiveView('ledger');
+                }}
+                onCreateNew={handleOpenNewModal}
+              />
+            )}
+
+            {activeView === 'standards' && <StandardCriteriaView />}
+
+            {activeView === 'kakao_batch' && (
+              <KakaoAndBatchView
+                entries={entries}
+                selectedEntryForKakao={selectedEntryForKakao}
+              />
+            )}
           </div>
-
-          <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-            <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
-              ±1일 동일 노선 합차
-            </span>
-            <div className="flex items-baseline gap-1.5 ml-auto">
-              <span className="text-base sm:text-lg font-bold text-emerald-700 tabular-nums leading-tight">
-                합차 {summary.consolidatedCount}건
-              </span>
-              <span
-                className={`text-[11px] font-medium tabular-nums whitespace-nowrap ${
-                  summary.overlapWarningCount > 0 ? 'text-amber-700' : 'text-slate-500'
-                }`}
-              >
-                {summary.overlapWarningCount > 0
-                  ? `합차 검토 ${summary.overlapWarningCount}건`
-                  : '중복 없음'}
-              </span>
-            </div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-            <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
-              일일 배차 SOP 구간
-            </span>
-            <div className="flex items-baseline gap-1.5 ml-auto min-w-0">
-              <span className="text-xs sm:text-[13px] font-bold text-slate-900 truncate leading-tight">
-                {sopPhase.stage}
-              </span>
-              <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
-                {sopPhase.timeInfo}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Active View Content */}
-        {activeView === 'ledger' && (
-          <DispatchLedgerTable
-            entries={entries}
-            overlapMap={overlapMap}
-            notesLabel={notesLabel}
-            itemNameLabel={itemNameLabel}
-            categoryOptions={categoryPresets}
-            onEdit={handleOpenEditModal}
-            onDelete={handleDeleteEntry}
-            onUpdateConfirmedTonnage={handleUpdateConfirmedTonnage}
-            onUpdateDispatchStatus={handleUpdateDispatchStatus}
-            onConsolidate={handleConsolidate}
-            onOpenKakaoCopy={handleOpenKakaoCopy}
-          />
-        )}
-
-        {activeView === 'standards' && <StandardCriteriaView />}
-
-        {activeView === 'kakao_batch' && (
-          <KakaoAndBatchView
-            entries={entries}
-            selectedEntryForKakao={selectedEntryForKakao}
-          />
         )}
       </main>
 
@@ -1053,8 +1384,16 @@ export default function App() {
       <BackupRestoreModal
         isOpen={isBackupModalOpen}
         currentEntryCount={entries.length}
+        currentPresetCounts={{
+          requesters: requesterPresets.length,
+          managers: originManagerPresets.length,
+          locations: locationPresets.length,
+          tonnages: tonnagePresets.length,
+          bodyTypes: bodyTypePresets.length,
+        }}
         onExportBackup={handleExportJsonBackup}
         onRestoreBackup={handleRestoreJsonBackup}
+        onSaveCurrentData={handleSaveAllData}
         onClose={() => setIsBackupModalOpen(false)}
       />
     </div>

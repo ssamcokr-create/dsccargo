@@ -2,15 +2,32 @@
 
 @layer base {
   :root {
+    color-scheme: dark;
+    --bg: #111113;
+    --surface: #1c1c1f;
+    --ink: #f2efeb;
+    --accent: #fdba74;
+    --ink-muted: rgba(242, 239, 235, 0.62);
+    --ink-faint: rgba(242, 239, 235, 0.14);
+    --font-display: "Syne", "Plus Jakarta Sans", "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
     --font-sans: "Plus Jakarta Sans", "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: var(--bg);
+    color: var(--ink);
   }
+
+  select option {
+    background-color: #1c1c1f;
+    color: #f2efeb;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
 }
 
 .font-mono-tabular {
@@ -22,21 +39,26 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Crisp custom scrollbars for wide operational data tables */
+.bg-yellow-100,
+.bg-yellow-50 {
+  color-scheme: light;
+}
+
+/* Precision dark-mode scrollbars for wide operational data tables */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #f1f5f9;
+  background: #111113;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 4px;
+  background: rgba(242, 239, 235, 0.25);
+  border-radius: 0px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #fdba74;
 }

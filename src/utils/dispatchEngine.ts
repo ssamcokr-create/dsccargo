@@ -130,7 +130,17 @@ export function renumberDispatchesByMonth(entries: DispatchEntry[]): DispatchEnt
 
   const renumbered: DispatchEntry[] = [];
   for (const monthKey of sortedMonthKeys) {
-    const bucket = grouped.get(monthKey) || [];
+    const bucket = [...(grouped.get(monthKey) || [])].sort((a, b) => {
+      const dateA = (a.loadingDate || a.requestDate || '').trim() || '9999-99-99';
+      const dateB = (b.loadingDate || b.requestDate || '').trim() || '9999-99-99';
+      const dateCmp = dateA.localeCompare(dateB);
+      if (dateCmp !== 0) return dateCmp;
+      const timeA = (a.loadingTime || '').trim();
+      const timeB = (b.loadingTime || '').trim();
+      const timeCmp = timeA.localeCompare(timeB);
+      if (timeCmp !== 0) return timeCmp;
+      return a.no - b.no;
+    });
     bucket.forEach((entry, idx) => {
       renumbered.push({
         ...entry,

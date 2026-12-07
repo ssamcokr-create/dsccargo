@@ -81,22 +81,25 @@ export const AccessGate: React.FC<AccessGateProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4 py-10">
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-        <div className="bg-[#1e3a8a] text-white px-6 py-5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+    <div className="min-h-screen bg-[#111113] flex items-center justify-center px-4 py-10">
+      <div className="w-full max-w-md bg-[#1c1c1f] border border-[#f2efeb]/20 overflow-hidden shadow-2xl">
+        <div className="bg-[#111113] text-[#f2efeb] px-6 py-5 border-b border-[#f2efeb]/20">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 bg-[#fdba74] flex items-center justify-center shrink-0">
               {initialized ? (
-                <Lock className="w-4 h-4 text-white" />
+                <Lock className="w-4 h-4 text-[#111113]" />
               ) : (
-                <KeyRound className="w-4 h-4 text-white" />
+                <KeyRound className="w-4 h-4 text-[#111113]" />
               )}
             </div>
             <div>
-              <h1 className="text-base font-bold tracking-tight">
+              <span className="block font-mono-tabular uppercase tracking-[0.14em] text-[10px] font-bold text-[#fdba74] leading-none">
+                Advanced Technology Team
+              </span>
+              <h1 className="font-display text-base font-extrabold tracking-tight mt-1.5 text-[#f2efeb]">
                 선행기술팀 용차 배차 관리대장
               </h1>
-              <p className="text-xs text-blue-100 mt-0.5">
+              <p className="text-xs text-[#f2efeb]/65 mt-0.5">
                 {initialized
                   ? '링크 접속 시 비밀번호 인증이 필요합니다'
                   : '최초 실행 · 접속 비밀번호를 먼저 설정해 주세요'}
@@ -107,14 +110,14 @@ export const AccessGate: React.FC<AccessGateProps> = ({
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {noticeMessage && (
-            <div className="text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+            <div className="text-xs font-medium text-amber-300 bg-amber-500/10 border border-amber-400/40 px-3.5 py-2.5 leading-relaxed">
               {noticeMessage}
             </div>
           )}
 
           {!initialized && (
-            <div className="flex items-start gap-2.5 bg-blue-50 border border-blue-200 rounded-lg px-3.5 py-2.5 text-xs text-blue-950 leading-relaxed">
-              <ShieldCheck className="w-4 h-4 text-blue-800 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2.5 bg-[#111113] border border-[#f2efeb]/15 px-3.5 py-2.5 text-xs text-[#f2efeb] leading-relaxed">
+              <ShieldCheck className="w-4 h-4 text-[#fdba74] shrink-0 mt-0.5" />
               <span>
                 설정한 비밀번호는 서버 SQLite 데이터베이스에 암호화 저장되며, 이후 링크로
                 접속하는 사용자에게 동일하게 적용됩니다.
@@ -125,7 +128,7 @@ export const AccessGate: React.FC<AccessGateProps> = ({
           <div>
             <label
               htmlFor="access-password-input"
-              className="block text-xs font-semibold text-slate-700 mb-1.5"
+              className="block text-xs font-bold text-[#f2efeb] mb-1.5"
             >
               {initialized ? '접속 비밀번호' : '새 접속 비밀번호 (4자 이상)'}
             </label>
@@ -140,13 +143,13 @@ export const AccessGate: React.FC<AccessGateProps> = ({
                 placeholder={
                   initialized ? '비밀번호를 입력하세요' : '사용할 비밀번호를 입력하세요'
                 }
-                className="w-full h-10 pl-3 pr-10 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+                className="w-full h-10 pl-3 pr-10 text-sm border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword((v) => !v)}
                 aria-label={showPassword ? '비밀번호 숨기기' : '비밀번호 보기'}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#f2efeb]/60 hover:text-[#f2efeb]"
               >
                 {showPassword ? (
                   <EyeOff className="w-4 h-4" />
@@ -161,7 +164,7 @@ export const AccessGate: React.FC<AccessGateProps> = ({
             <div>
               <label
                 htmlFor="access-password-confirm"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
+                className="block text-xs font-bold text-[#f2efeb] mb-1.5"
               >
                 비밀번호 확인
               </label>
@@ -172,13 +175,13 @@ export const AccessGate: React.FC<AccessGateProps> = ({
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 autoComplete="new-password"
                 placeholder="비밀번호를 한 번 더 입력하세요"
-                className="w-full h-10 px-3 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+                className="w-full h-10 px-3 text-sm border border-[#f2efeb]/20 bg-[#111113] text-[#f2efeb] placeholder:text-[#f2efeb]/40 focus:bg-[#09090b] focus:outline-none focus:border-[#fdba74]"
               />
             </div>
           )}
 
           {errorMsg && (
-            <div className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+            <div className="text-xs font-semibold text-[#fed7aa] bg-[#fdba74]/15 border border-[#fdba74] px-3 py-2">
               {errorMsg}
             </div>
           )}
@@ -186,7 +189,7 @@ export const AccessGate: React.FC<AccessGateProps> = ({
           <button
             type="submit"
             disabled={submitting}
-            className="w-full h-10 text-sm font-semibold text-white bg-[#1e3a8a] hover:bg-blue-900 disabled:opacity-60 rounded-lg transition-colors"
+            className="w-full h-10 text-xs font-mono-tabular font-bold tracking-[0.06em] text-[#111113] bg-[#fdba74] hover:bg-[#fed7aa] disabled:opacity-60 transition-colors"
           >
             {submitting
               ? '확인 중...'

@@ -29,42 +29,42 @@ export const SessionConfirmModal: React.FC<SessionConfirmModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#09090b]/85 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="session-confirm-title"
     >
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
-        <div className="bg-[#1e3a8a] text-white px-5 py-4 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
-            <Clock className="w-5 h-5 text-white" />
+      <div className="w-full max-w-md bg-[#1c1c1f] border border-[#f2efeb]/25 shadow-2xl overflow-hidden">
+        <div className="bg-[#111113] border-b border-[#f2efeb]/15 text-[#f2efeb] px-5 py-4 flex items-center gap-3">
+          <div className="w-9 h-9 bg-[#fdba74] flex items-center justify-center shrink-0">
+            <Clock className="w-5 h-5 text-[#111113]" />
           </div>
           <div>
-            <h2 id="session-confirm-title" className="text-sm sm:text-base font-bold">
+            <h2 id="session-confirm-title" className="text-sm sm:text-base font-extrabold tracking-tight">
               접속 시간 15분 경과 안내
             </h2>
-            <p className="text-xs text-blue-100 mt-0.5">
+            <p className="text-xs text-[#f2efeb]/60 mt-0.5">
               공용 비밀번호 접속 보안 확인
             </p>
           </div>
         </div>
 
         <div className="p-5 space-y-4">
-          <p className="text-sm text-slate-800 leading-relaxed font-medium">
-            비밀번호 입력 후 <span className="font-bold text-blue-950">15분</span>이 지났습니다.
+          <p className="text-sm text-[#f2efeb] leading-relaxed font-medium">
+            비밀번호 입력 후 <span className="font-extrabold text-[#fdba74]">15분</span>이 지났습니다.
             <br />
             현재 접속 상태를 계속 유지하시겠습니까?
           </p>
 
-          <div className="bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-2">
+          <div className="bg-[#111113] border border-[#f2efeb]/15 px-3.5 py-2.5 text-xs text-[#f2efeb] flex items-center justify-between gap-2">
             <span>응답이 없으면 보안상 자동 잠금됩니다.</span>
-            <span className="font-mono-tabular font-bold text-sm text-amber-950 shrink-0">
+            <span className="font-mono-tabular font-bold text-sm text-[#fdba74] shrink-0">
               {formatRemaining(remainingSeconds)}
             </span>
           </div>
 
           {errorMessage && (
-            <div className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+            <div className="text-xs font-semibold text-[#fed7aa] bg-[#fdba74]/15 border border-[#fdba74] px-3 py-2">
               {errorMessage}
             </div>
           )}
@@ -74,7 +74,7 @@ export const SessionConfirmModal: React.FC<SessionConfirmModalProps> = ({
               type="button"
               onClick={onDisconnect}
               disabled={extending}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-mono-tabular font-bold border border-[#f2efeb]/25 bg-[#111113] text-[#f2efeb] hover:bg-[#f2efeb] hover:text-[#111113] disabled:opacity-60 transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               접속 종료 (잠금)
@@ -83,7 +83,7 @@ export const SessionConfirmModal: React.FC<SessionConfirmModalProps> = ({
               type="button"
               onClick={onExtend}
               disabled={extending}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#1e3a8a] text-white hover:bg-blue-900 disabled:opacity-60 transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-mono-tabular font-bold bg-[#fdba74] text-[#111113] hover:bg-[#fed7aa] disabled:opacity-60 transition-colors"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               {extending ? '연장 처리 중...' : '접속 유지하기'}
